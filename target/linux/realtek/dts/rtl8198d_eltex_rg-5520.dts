@@ -225,17 +225,15 @@
 		SWITCH_PORT(2, 2, internal)
 		SWITCH_PORT(3, 1, internal)
 
-#if 0 // MDIO test
-		// Port6 - HSGMII, WAN
-		// TODO - serdes. Maybe after PCS handle
-		//SWITCH_PORT(6, 7, hsgmii)
+// Port 6 - HSGMII SerDes, WAN. phylink interface stays "2500base-x"
+		// (this kernel has no HSGMII interface enum); the sds0 SerDes is
+		// programmed for HSGMII internally by the driver.
 		port_wan: port@6 {
 			reg = <6>;
 			label = "wan";
 			phy-handle = <&phy6>;
-			phy-mode = "hsgmii" ;
+			phy-mode = "2500base-x" ;
 		};
-#endif
 	};
 };
 

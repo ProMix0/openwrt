@@ -39,6 +39,17 @@ struct rtl960x_dsa {
 	struct device *dev;
 	struct regmap *map;
 	/*
+	 * ioremapped SoC analog (IO) block at fixed 0xB8000000, home of the
+	 * sds0 SerDes "enable common IP" pokes. NULL when the mapping failed.
+	 */
+	void __iomem *soc_base;
+	/*
+	 * Last serial mode programmed on sds0 (port 6), so mac_config only
+	 * re-runs the heavy SerDes reconfigure on a real mode change. -1 = not
+	 * yet programmed; RTL960X_SDS_MODE_HSGMII / _2500BASEX otherwise.
+	 */
+	int sds0_mode;
+	/*
 	 * l2_lock keeps a whole FDB dump walk atomic against the FDB add/del
 	 * work items, which run from DSA's deferred workqueue, and serialises
 	 * the L2 flush engine.

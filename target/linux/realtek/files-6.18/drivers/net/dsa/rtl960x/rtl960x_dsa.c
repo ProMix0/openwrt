@@ -7,7 +7,9 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/delay.h>
 #include <linux/if_bridge.h>
+#include <linux/io.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -126,6 +128,85 @@
 #define   STAT_RESET_CMD		BIT(5)
 
 #define RTL960X_MAX_PACKET_LENGTH	0x3fff
+
+/*
+ * Port 6 (sds0) 2.5G SerDes programming.
+ *
+ * Port 6 is the "combo" sds0 SerDes, muxed with USB 3.0 and normally used as
+ * the 2.5G WAN link toward an external 10G/2.5G-capable PHY. Switching the
+ * serial interface is a sequence of switch-core register writes (below, via
+ * priv->map at base 0x1b000000) plus two mandatory "enable common-IP" pokes
+ * into the SoC analog (IO) block at base 0xB8000000 (see
+ * rtl960x_sds0_common_ip_enable()). All offsets are the sds0 lane: every
+ * per-lane register here uses array index 1 / the WSDS_HSG0_* window.
+ */
+#define RTL960X_SDS0_PORT			6
+
+/* Switch-core registers (offsets relative to 0x1b000000, via priv->map). */
+#define   RTL960X_SDS_CFG(_idx)		(0x270 + (_idx) * 0x20)
+#define     RTL960X_CFG_COMBO_SDS_EN	BIT(5)
+#define     RTL960X_CFG_SDS_MODE_MASK	GENMASK(4, 0)
+#define   RTL960X_SDS_MODE_HSGMII		0x12	/* primary: 2.5G copper */
+#define   RTL960X_SDS_MODE_2500BASEX		0x16	/* fallback if HSGMII no link */
+#define   RTL960X_SDS_MODE_RESET			0x1f
+#define   RTL960X_UTP_FIBER_AUTODET(_idx)	(0x2c0 + (_idx) * 0x20)
+#define     RTL960X_SDS_CMD_STOP_GLI_CLK	BIT(8)
+#define   RTL960X_CPU_PLL_CTRL_DUMMY		0x354
+#define     RTL960X_SPDSEL_SGMII_USB3		GENMASK(31, 30)
+#define     RTL960X_SGMII_SEL_USB3		BIT(29)
+#define   RTL960X_WRAP_GPHY_MISC		0x114
+#define     RTL960X_PATCH_PHY_DONE		BIT(0)
+#define   RTL960X_LINE_RATE_2500M_0		0x2d96c
+#define     RTL960X_EN_RATE_2500M		BIT(19)
+#define     RTL960X_RATE_MASK			GENMASK(18, 0)
+#define     RTL960X_RATE_2500M			0x4ffff
+#define   RTL960X_WSDS_HSG0_ANA_00		0x41000
+#define     RTL960X_CFG_MDIO_RSTB		BIT(3)
+#define   RTL960X_WSDS_HSG0_DIG_01		0x41034
+#define     RTL960X_CFG_SDS_MDX_REQ		BIT(15)
+#define   RTL960X_WSDS_HSG0_DIG_02		0x41038
+#define   RTL960X_HSG0_FIB_REG0			0x41c00
+#define     RTL960X_FP_CFG_FIB_PDOWN		BIT(11)
+#define   RTL960X_HSG0_FIB_EXT_REG19		0x41e4c
+#define     RTL960X_FEP_CFG_TX_MODE		GENMASK(15, 14)
+
+/* SoC analog (IO) block — separate ioremap at fixed 0xB8000000. */
+#define RTL960X_SOC_BASE			0xb8000000
+#define RTL960X_SOC_SIZE			0x1000
+/* "Enable common IP" pokes, mandatory before the WSDS_HSG0 window writes. */
+#define   RTL960X_SOC_SDS_COMMON_IP		0x600
+#define     RTL960X_SOC_COMMON_IP_EN		BIT(29)
+#define   RTL960X_SOC_SDS_CLK_CTRL		0x508
+#define     RTL960X_SOC_SDS_CLK_EN		(BIT(27) | BIT(28))
+
+/*
+ * The sds0 analog (ANA) registers are only reachable through an indirect
+ * doorbell: write the data to DIG_02, the command to DIG_01, then poll the
+ * CFG_SDS_MDX_REQ bit of DIG_01 until it clears. cmd/data pairs below are the
+ * sds0-lane 2500BASE-X patch values (NOT byte-identical to sds1/port 7).
+ */
+struct rtl960x_sds0_ana {
+	u32 cmd;
+	u32 data;
+};
+
+static const struct rtl960x_sds0_ana rtl960x_sds0_ana_tbl[] = {
+	{ 0xc001, 0xac4c }, /* CDR_KI=1, CDR_KP=0xc */
+	{ 0xc003, 0x276d }, /* OOBS_SEN_VAL=0x16 */
+	{ 0xc004, 0x5000 }, /* CMU_EN_SSC=0 */
+	{ 0xc005, 0x63db }, /* CMU_NCODE_IN=0x7B */
+	{ 0xc006, 0x001c }, /* CMU_CP_ISEL=0x1C */
+	{ 0xc009, 0x521c }, /* OOBS_RXIDLE_MANUAL=0 */
+	{ 0xc00a, 0xb628 }, /* RX_EQ_SELREG=1 */
+	{ 0xc00d, 0xe714 }, /* RX_Z0_RX=0x5 */
+	{ 0xc100, 0x50a5 }, /* TXDRV_DAC_DAT=0x5 */
+	{ 0xc101, 0x888a }, /* TXDRV_DAC_POST1=0x8 */
+	{ 0xc102, 0x0053 }, /* TX_DEEMP_EN=1 */
+	{ 0xc103, 0x8b66 }, /* TX_TERM=0x8 */
+	{ 0xc104, 0x450c }, /* FILTER_OUT=0x0C */
+	{ 0xc109, 0xf0f2 }, /* RX_RESERVED */
+	{ 0xc10b, 0x80a1 }, /* RX_PI_TRISEL / CPHY_BG_EN */
+};
 
 struct rtl960x_mib_counter {
 	u32 offset;
@@ -840,13 +921,235 @@ rtl960x_dsa_preferred_default_local_cpu_port(struct dsa_switch *ds)
 	return NULL;
 }
 
+/* Bring the sds0 SerDes common IP out of reset (SoC analog block, own ioremap). */
+static void rtl960x_sds0_common_ip_enable(struct rtl960x_dsa *priv)
+{
+	u32 val;
+
+	if (!priv->soc_base)
+		return;
+
+	val = ioread32(priv->soc_base + RTL960X_SOC_SDS_COMMON_IP);
+	val |= RTL960X_SOC_COMMON_IP_EN;
+	iowrite32(val, priv->soc_base + RTL960X_SOC_SDS_COMMON_IP);
+
+	val = ioread32(priv->soc_base + RTL960X_SOC_SDS_CLK_CTRL);
+	val |= RTL960X_SOC_SDS_CLK_EN;
+	iowrite32(val, priv->soc_base + RTL960X_SOC_SDS_CLK_CTRL);
+}
+
+/*
+ * One sds0 analog (ANA) write via the DIG_01/DIG_02 indirect doorbell: load the
+ * data, post the command, then poll CFG_SDS_MDX_REQ until the access completes.
+ */
+static int rtl960x_sds0_indirect_write(struct rtl960x_dsa *priv, u32 cmd, u32 data)
+{
+	u32 val;
+	int ret;
+
+	ret = regmap_write(priv->map, RTL960X_WSDS_HSG0_DIG_02, data);
+	if (ret)
+		return ret;
+
+	ret = regmap_write(priv->map, RTL960X_WSDS_HSG0_DIG_01, cmd);
+	if (ret)
+		return ret;
+
+	return regmap_read_poll_timeout(priv->map, RTL960X_WSDS_HSG0_DIG_01, val,
+					!FIELD_GET(RTL960X_CFG_SDS_MDX_REQ, val),
+					10, 100000);
+}
+
+/*
+ * Program the sds0 SerDes serial mode for port 6 (the 8-step sequence from
+ * serdes-programming.md, mirroring the vendor _rtl9607c_lan_sds0_modeV3_set()).
+ */
+static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
+{
+	u32 ab, ab_fm;
+	int ret, i;
+
+	/*
+	 * The common-IP enable is mandatory for any WSDS_HSG0_* write to take
+	 * effect. Without the SoC block mapping nothing can be configured, so
+	 * fail rather than report (and cache) a successful program.
+	 */
+	if (!priv->soc_base)
+		return -ENODEV;
+
+	rtl960x_sds0_common_ip_enable(priv);
+
+	/* Save the port-6 force-link state so the cleanup can restore it. */
+	ret = regmap_read(priv->map,
+			  RTL960X_FORCE_P_ABLTY_REG(RTL960X_SDS0_PORT), &ab);
+	if (ret)
+		return ret;
+	ret = regmap_read(priv->map,
+			  RTL960X_ABLTY_FORCE_MODE_REG(RTL960X_SDS0_PORT), &ab_fm);
+	if (ret)
+		return ret;
+
+	/* Step 2: force the link down on port 6. */
+	ret = regmap_clear_bits(priv->map,
+				RTL960X_FORCE_P_ABLTY_REG(RTL960X_SDS0_PORT),
+				RTL960X_FORCE_P_ABLTY_LINK);
+	if (ret)
+		goto out;
+	ret = regmap_write(priv->map,
+			   RTL960X_ABLTY_FORCE_MODE_REG(RTL960X_SDS0_PORT),
+			   0xffff);
+	if (ret)
+		goto out;
+
+	/* Step 3: stop the SerDes clock. */
+	ret = regmap_set_bits(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
+			      RTL960X_SDS_CMD_STOP_GLI_CLK);
+	if (ret)
+		goto out;
+	mdelay(100);
+
+	/* Step 4a: release the SerDes MDIO reset. */
+	ret = regmap_set_bits(priv->map, RTL960X_WSDS_HSG0_ANA_00,
+			      RTL960X_CFG_MDIO_RSTB);
+	if (ret)
+		goto out;
+
+	/* Step 4b: combo enable + serial mode on sds0 (index 1). */
+	ret = regmap_update_bits(priv->map, RTL960X_SDS_CFG(1),
+				 RTL960X_CFG_COMBO_SDS_EN | RTL960X_CFG_SDS_MODE_MASK,
+				 RTL960X_CFG_COMBO_SDS_EN | mode);
+	if (ret)
+		goto out;
+
+	/* Step 4c: PLL select — SPDSEL_SGMII_USB3=1 (PLL/2), SGMII_SEL_USB3=0. */
+	ret = regmap_update_bits(priv->map, RTL960X_CPU_PLL_CTRL_DUMMY,
+				 RTL960X_SPDSEL_SGMII_USB3 | RTL960X_SGMII_SEL_USB3,
+				 FIELD_PREP(RTL960X_SPDSEL_SGMII_USB3, 1));
+	if (ret)
+		goto out;
+
+	/* Step 4d: load the sds0-lane analog blobs through the doorbell. */
+	for (i = 0; i < ARRAY_SIZE(rtl960x_sds0_ana_tbl); i++) {
+		ret = rtl960x_sds0_indirect_write(priv,
+						  rtl960x_sds0_ana_tbl[i].cmd,
+						  rtl960x_sds0_ana_tbl[i].data);
+		if (ret)
+			goto out;
+	}
+
+	/* Step 4e: reset SDS — 0x1f then the target mode. */
+	ret = regmap_update_bits(priv->map, RTL960X_SDS_CFG(1),
+				 RTL960X_CFG_SDS_MODE_MASK, RTL960X_SDS_MODE_RESET);
+	if (ret)
+		goto out;
+	ret = regmap_update_bits(priv->map, RTL960X_SDS_CFG(1),
+				 RTL960X_CFG_SDS_MODE_MASK, mode);
+	if (ret)
+		goto out;
+
+	/* Step 4f: fiber regs — PDOWN=0, silent-start disable. */
+	ret = regmap_clear_bits(priv->map, RTL960X_HSG0_FIB_REG0,
+				RTL960X_FP_CFG_FIB_PDOWN);
+	if (ret)
+		goto out;
+	ret = regmap_clear_bits(priv->map, RTL960X_HSG0_FIB_EXT_REG19,
+				RTL960X_FEP_CFG_TX_MODE);
+	if (ret)
+		goto out;
+
+	/* Step 5: restore the SerDes clock. */
+	ret = regmap_clear_bits(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
+				RTL960X_SDS_CMD_STOP_GLI_CLK);
+	if (ret)
+		goto out;
+	mdelay(100);
+
+	/* Step 6: PATCH_PHY_DONE. */
+	ret = regmap_set_bits(priv->map, RTL960X_WRAP_GPHY_MISC,
+			      RTL960X_PATCH_PHY_DONE);
+	if (ret)
+		goto out;
+
+	/* Step 7: switch the sds0 line rate to 2500M. */
+	ret = regmap_update_bits(priv->map, RTL960X_LINE_RATE_2500M_0,
+				 RTL960X_EN_RATE_2500M | RTL960X_RATE_MASK,
+				 RTL960X_EN_RATE_2500M | RTL960X_RATE_2500M);
+	if (ret)
+		goto out;
+
+out:
+	/*
+	 * Step 8: restore every force state this sequence modified — both the
+	 * force-ability and the force-mode registers — regardless of whether
+	 * the programming succeeded or aborted, so port 6 is never left with
+	 * the link forced down or the force-mode register parked at 0xffff.
+	 */
+	regmap_write(priv->map,
+		     RTL960X_ABLTY_FORCE_MODE_REG(RTL960X_SDS0_PORT), ab_fm);
+	regmap_write(priv->map,
+		     RTL960X_FORCE_P_ABLTY_REG(RTL960X_SDS0_PORT), ab);
+
+	return ret;
+}
+
+/*
+ * TEST-ONLY: clear the port-6 <-> USB 3.0 mux contention so the sds0 SerDes
+ * test can run. This handling must NOT live in the driver permanently — it
+ * belongs in the board config. The exact mux register is not documented in
+ * the SDK references used here, so leave it a guarded no-op for now.
+ */
+static void rtl960x_port6_usb3_mux_test_only(struct rtl960x_dsa *priv)
+{
+	dev_warn(priv->dev,
+		 "port %d: TEST-ONLY USB3 mux handling — move into board config",
+		 RTL960X_SDS0_PORT);
+}
+
 static void rtl960x_dsa_mac_config(struct phylink_config *config,
 				   unsigned int mode,
 				   const struct phylink_link_state *state)
 {
-	struct dsa_port *dp = dsa_phylink_to_port(config);
-	printk("\n%s:%d Enter!\n", __func__, __LINE__);
-	printk("Config: dev %s\n", dp->name);
+	struct rtl960x_dsa *priv;
+	struct dsa_port *dp;
+	unsigned int sds_mode;
+	int ret;
+
+	dp = dsa_phylink_to_port(config);
+	priv = dp->ds->priv;
+
+	/* Only port 6 / sds0 on the 2.5G path needs SerDes programming. */
+	if (dp->index != RTL960X_SDS0_PORT ||
+	    state->interface != PHY_INTERFACE_MODE_2500BASEX)
+		return;
+
+	/*
+	 * This kernel's phylink has no HSGMII interface enum, so the DT/phylink
+	 * interface stays 2500base-x while the sds0 serial mode targets HSGMII
+	 * (0x12) first. If HSGMII does not link, flip the sds0 mode below to
+	 * RTL960X_SDS_MODE_2500BASEX (0x16, 2500BASE-X) and reassert mac_config.
+	 */
+	sds_mode = RTL960X_SDS_MODE_HSGMII;
+
+	/* Reconfigure the SerDes only when the mode actually changed. */
+	if (priv->sds0_mode == sds_mode) {
+		dev_dbg(priv->dev, "port %d: sds0 already mode 0x%02x, skip\n",
+			dp->index, sds_mode);
+		return;
+	}
+
+	rtl960x_port6_usb3_mux_test_only(priv);
+
+	ret = rtl960x_sds0_set_mode(priv, sds_mode);
+	if (ret) {
+		dev_err(priv->dev,
+			"failed to program sds0 SerDes for port %d (mode 0x%02x): %pe\n",
+			dp->index, sds_mode, ERR_PTR(ret));
+		return;
+	}
+
+	priv->sds0_mode = sds_mode;
+	dev_info(priv->dev, "port %d: sds0 SerDes programmed for mode 0x%02x\n",
+		 dp->index, sds_mode);
 }
 
 static void rtl960x_dsa_mac_link_down(struct phylink_config *config,
@@ -939,6 +1242,20 @@ static int rtl960x_dsa_probe(struct platform_device *pdev)
 	if (IS_ERR(priv->map))
 		return dev_err_probe(dev, PTR_ERR(priv->map),
 				     "failed to get switch-core regmap\n");
+
+	/*
+	 * Map the SoC analog (IO) block for the sds0 SerDes common-IP pokes.
+	 * Not an error if it fails — the sds0 programming then simply won't
+	 * take effect (port 6 stays down); GPHY/CPU ports are unaffected.
+	 */
+	priv->soc_base = devm_ioremap(dev, RTL960X_SOC_BASE, RTL960X_SOC_SIZE);
+	if (!priv->soc_base)
+		dev_warn(dev,
+			 "failed to ioremap SoC block at 0x%x; port-6 sds0 SerDes unavailable\n",
+			 RTL960X_SOC_BASE);
+
+	/* sds0 not programmed yet; mac_config will trigger the first setup. */
+	priv->sds0_mode = -1;
 
 	ds->dev = dev;
 	ds->num_ports = RTL960X_NUM_PORTS;
