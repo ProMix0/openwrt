@@ -1176,6 +1176,7 @@ static void rtl960x_dsa_mac_link_down(struct phylink_config *config,
 				      phy_interface_t interface)
 {
 	// TODO do admin state for all ports (FORCE_P_ABILITY)
+	// Or better MAC_ACT_CFG
 	struct dsa_port *dp = dsa_phylink_to_port(config);
 	struct rtl960x_dsa *priv = dp->ds->priv;
 
