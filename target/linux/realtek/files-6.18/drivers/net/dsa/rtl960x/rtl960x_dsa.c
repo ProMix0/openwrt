@@ -157,6 +157,7 @@
 #define   RTL960X_SDS_MODE_RESET			0x1f
 #define   RTL960X_UTP_FIBER_AUTODET(_idx)	(0x2c0 + (_idx) * 0x20)
 #define     RTL960X_SDS_CMD_STOP_GLI_CLK	BIT(8)
+#define     RTL960X_SDS_PHY_MODE		BIT(10)
 #define   RTL960X_CPU_PLL_CTRL_DUMMY		0x354
 #define     RTL960X_SPDSEL_SGMII_USB3		GENMASK(31, 30)
 #define     RTL960X_SGMII_SEL_USB3		BIT(29)
@@ -1085,6 +1086,16 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 	if (ret)
 		goto out;
 
+	/* Step 4g: MAC/PHY role — the external PHY (RTL8221B) is the PHY, so the
+	 * sds0 SerDes must run in PHY role (SDS_PHY_MODE=1), matching the
+	 * reference LAN_SDS_MODE_HSGMII_PHY case. Without this the TX/RX
+	 * framing stays in the default role and the SerDes<->PHY link never
+	 * comes up. */
+	ret = regmap_set_bits(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
+			      RTL960X_SDS_PHY_MODE);
+	if (ret)
+		goto out;
+
 out:
 	/*
 	 * Step 8: restore every force state this sequence modified — both the
@@ -1174,8 +1185,8 @@ static void rtl960x_dsa_mac_link_down(struct phylink_config *config,
 	 * WAN) MAC is force-configured, so drop its forced link on link down
 	 * so the switch MAC tracks the external PHY.
 	 */
-//	if (dp->index != RTL960X_SDS0_PORT)
-//		return;
+	if (dp->index != RTL960X_SDS0_PORT)
+		return;
 
 	dev_dbg(priv->dev, "port %d: sds0 link down\n", dp->index);
 
@@ -1201,8 +1212,8 @@ static void rtl960x_dsa_mac_link_up(struct phylink_config *config,
 	 * WAN) MAC does not self-sync with the external PHY, so force its
 	 * ability to the negotiated link parameters.
 	 */
-//	if (dp->index != RTL960X_SDS0_PORT)
-//		return;
+	if (dp->index != RTL960X_SDS0_PORT)
+		return;
 
 	switch (speed) {
 	case SPEED_10:
@@ -1227,10 +1238,11 @@ static void rtl960x_dsa_mac_link_up(struct phylink_config *config,
 	ab = RTL960X_FORCE_P_ABLTY_LINK;
 	if (duplex == DUPLEX_FULL)
 		ab |= RTL960X_FORCE_P_ABLTY_DUPLEX;
-	if (tx_pause)
-		ab |= RTL960X_FORCE_P_ABLTY_TXPAUSE;
-	if (rx_pause)
-		ab |= RTL960X_FORCE_P_ABLTY_RXPAUSE;
+// SDK does set only speed, duplex and link up
+//	if (tx_pause)
+//		ab |= RTL960X_FORCE_P_ABLTY_TXPAUSE;
+//	if (rx_pause)
+//		ab |= RTL960X_FORCE_P_ABLTY_RXPAUSE;
 	/*
 	 * speed is the full rtk PORT_SPEED_* value: low two bits land in the
 	 * SPEED01 field (b[1:0]), the rest in SPEED23 (b[13:12]).
