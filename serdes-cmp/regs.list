@@ -1,0 +1,151 @@
+# Port-6 (sds0) HSGMII/2500BASE-X SerDes registers to dump for comparison.
+# Offsets are relative to the switch-core base 0x1b000000 (match what
+# `diag reg get <off>` expects on the working FW).
+#
+# ALL offsets/bit-fields resolved from the SDK register list:
+#   reference/rtl8198d/linux-5.10.x/.../sdk/src/hal/chipdef/rtl9607c/
+#       rtk_rtl9607c_reg_list.c        (register base offsets)
+#       rtk_rtl9607c_regField_list.c   (bit-field lsp/len)
+# and the sds0 mode driver exercised in:
+#   reference/rtl8198d/linux-5.10.x/.../sdk/src/dal/rtl9607c/dal_rtl9607c_port.c
+#       _rtl9607c_lan_sds0_modeV3_set()          (port 6 = sds0 = SDS array idx1)
+#
+# Two stride conventions are dumped side-by-side so we can SEE which the
+# working FW actually uses:
+#   - SDK desktop array stride 0x20  -> sds0 = SDS_CFG 0x290 / UTP 0x2e0
+#   - u-boot / driver stride 4       -> sds0 = SDS_CFG 0x274 / UTP 0x2c4
+# (rtl960x_dsa.c currently programs the stride-4 u-boot offsets.)
+
+# ---------------------------------------------------------------------------
+# MAC force-link / ability (port 6)
+# ---------------------------------------------------------------------------
+0x114                            # WRAP_GPHY_MISC bit0 PATCH_PHY_DONE
+0x1e4                            # FORCE_P_ABLTY(6)   = 0x1cc + 6*4
+0x250                            # ABLTY_FORCE_MODE(6)= 0x238 + 6*4
+
+# ---------------------------------------------------------------------------
+# SDS_CFG lane-mode (COMBO enable + SDS_MODE) - both candidate strides
+#   fields: bit5 CFG_COMBO_SDS_EN; bits4:0 CFG_SDS_MODE
+#   HSGMII=0x12, SGMII=0x02, 2500BASE-X=0x16, 1000BASE-X=0x04
+# ---------------------------------------------------------------------------
+0x270                            # SDS_CFG idx0 (SDK array base)
+0x274                            # SDS_CFG sds0 (u-boot / driver stride-4 offset)
+0x290                            # SDS_CFG idx1 (SDK stride-0x20 sds0)
+0x2b0                            # SDS_CFG idx2 (SDK stride-0x20 sds1/port-7 lane)
+
+# ---------------------------------------------------------------------------
+# UTP_FIBER_AUTODET clock-stop / PHY-MAC - both candidate strides
+#   fields: bit8 SDS_CMD_STOP_GLI_CLK; bit10 SDS_PHY_MODE
+# ---------------------------------------------------------------------------
+0x2c0                            # UTP_FIBER_AUTODET idx0 (SDK array base)
+0x2c4                            # UTP_FIBER_AUTODET sds0 (u-boot / driver stride-4)
+0x2e0                            # UTP_FIBER_AUTODET idx1 (SDK stride-0x20 sds0)
+0x300                            # UTP_FIBER_AUTODET idx2 (SDK stride-0x20 sds1)
+
+# ---------------------------------------------------------------------------
+# PLL / SGMII select (2500BASE-X/HSGMII want SPDSEL=01@31:30, SGMII_SEL=0@29)
+# ---------------------------------------------------------------------------
+0x354                            # CPU_PLL_CTRL_DUMMY
+
+# ---------------------------------------------------------------------------
+# 2.5G line-rate enable (EN_RATE_2500M bit19, RATE 18:0)
+# ---------------------------------------------------------------------------
+0x2d96c                          # LINE_RATE_2500M_0 (port 6 / sds0)
+0x2d970                          # LINE_RATE_2500M_1 (port 7 / sds1) - sanity
+
+# ---------------------------------------------------------------------------
+# WSDS_HSG0 analog window - the values the SDK programs INDIRECTLY via the
+# DIG doorbell (write DIG_02=data, DIG_01=cmd, poll CFG_SDS_MDX_REQ@bit15).
+# DIG_01/DIG_02 only show the LAST doorbell write, NOT the resulting analog
+# configuration.  Dump ANA_01..ANA_0B to see what the CDR / TX-drive /
+# equalizer / impedance actually landed on - the real "why won't it link".
+#   ANA_00: bit3 CFG_MDIO_RSTB (MDIO reset release)
+#   ANA_01: CDR_KP/KI   ANA_03: OOBS_SEN  ANA_04: CMU_EN_SSC
+#   ANA_05: CMU_NCODE  ANA_06: CMU_CP    ANA_09: RXIDLE
+#   ANA_0A: RX_EQ      ANA_0D: (indirect 0xC00D) RX_Z0  ...
+# ---------------------------------------------------------------------------
+0x41000                          # WSDS_HSG0_ANA_00 (MDIO reset / analog)
+0x41004                          # WSDS_HSG0_ANA_01 (CDR_KP/KI)
+0x41008                          # WSDS_HSG0_ANA_02
+0x4100c                          # WSDS_HSG0_ANA_03 (OOBS_SEN_VAL)
+0x41010                          # WSDS_HSG0_ANA_04 (CMU_EN_SSC)
+0x41014                          # WSDS_HSG0_ANA_05 (CMU_NCODE_IN)
+0x41018                          # WSDS_HSG0_ANA_06 (CMU_CP_ISEL)
+0x4101c                          # WSDS_HSG0_ANA_07
+0x41020                          # WSDS_HSG0_ANA_08
+0x41024                          # WSDS_HSG0_ANA_09 (OOBS_RXIDLE_MANUAL)
+0x41028                          # WSDS_HSG0_ANA_0A (RX_EQ_SELREG)
+0x4102c                          # WSDS_HSG0_ANA_0B
+
+# ---------------------------------------------------------------------------
+# WSDS_HSG0 digital window - indirect-access doorbell + status
+# ---------------------------------------------------------------------------
+0x41030                          # WSDS_HSG0_DIG_00
+0x41034                          # WSDS_HSG0_DIG_01 (cmd reg / MDX_REQ doorbell)
+0x41038                          # WSDS_HSG0_DIG_02 (indirect data)
+0x4103c                          # WSDS_HSG0_DIG_03
+0x41040                          # WSDS_HSG0_DIG_04
+
+# ---------------------------------------------------------------------------
+# HSG0_SDS_REG0 - serdes link/status block (0x41800 + 4*n)
+#   REG0: SP_CDET, SP_8B10B bypass, SP_DIS_* etc -> which lanes/link state
+# ---------------------------------------------------------------------------
+0x41800                          # HSG0_SDS_REG0  (serdes status / CDR)
+0x41804                          # HSG0_SDS_REG1  (status)
+0x41808                          # HSG0_SDS_REG2  (status)
+
+# ---------------------------------------------------------------------------
+# HSG0_FIB / FIB_EXT block (base 0x41c00, stride 4; EXT base 0x41e00)
+#   REG0  bit11 FP_CFG_FIB_PDOWN
+#   EXT_REG19 bits15:14 FEP_CFG_TX_MODE (silent-start disable)
+# ---------------------------------------------------------------------------
+0x41c00                          # HSG0_FIB_REG0  (FIB power-down)
+0x41c04                          # HSG0_FIB_REG1
+0x41c08                          # HSG0_FIB_REG2
+0x41c0c                          # HSG0_FIB_REG3
+0x41c10                          # HSG0_FIB_REG4
+0x41c14                          # HSG0_FIB_REG5
+0x41c18                          # HSG0_FIB_REG6
+0x41c20                          # HSG0_FIB_REG8
+0x41c34                          # HSG0_FIB_REG13
+0x41c38                          # HSG0_FIB_REG14
+0x41c3c                          # HSG0_FIB_REG15
+0x41c40                          # HSG0_FIB_REG16
+0x41c44                          # HSG0_FIB_REG17
+0x41c48                          # HSG0_FIB_REG18
+0x41c4c                          # HSG0_FIB_REG19
+0x41c50                          # HSG0_FIB_REG20
+0x41c54                          # HSG0_FIB_REG21
+0x41c58                          # HSG0_FIB_REG22
+0x41c5c                          # HSG0_FIB_REG23
+0x41c68                          # HSG0_FIB_REG26
+0x41c78                          # HSG0_FIB_REG30
+0x41c7c                          # HSG0_FIB_REG31
+0x41e00                          # HSG0_FIB_EXT_REG0
+0x41e04                          # HSG0_FIB_EXT_REG1
+0x41e08                          # HSG0_FIB_EXT_REG2
+0x41e0c                          # HSG0_FIB_EXT_REG3
+0x41e10                          # HSG0_FIB_EXT_REG4
+0x41e14                          # HSG0_FIB_EXT_REG5
+0x41e18                          # HSG0_FIB_EXT_REG6
+0x41e1c                          # HSG0_FIB_EXT_REG7
+0x41e20                          # HSG0_FIB_EXT_REG8
+0x41e34                          # HSG0_FIB_EXT_REG13
+0x41e38                          # HSG0_FIB_EXT_REG14
+0x41e3c                          # HSG0_FIB_EXT_REG15
+0x41e40                          # HSG0_FIB_EXT_REG16
+0x41e44                          # HSG0_FIB_EXT_REG17
+0x41e48                          # HSG0_FIB_EXT_REG18
+0x41e4c                          # HSG0_FIB_EXT_REG19 (TX_MODE silent-start)
+0x41e50                          # HSG0_FIB_EXT_REG20
+0x41e54                          # HSG0_FIB_EXT_REG21
+0x41e58                          # HSG0_FIB_EXT_REG22
+0x41e5c                          # HSG0_FIB_EXT_REG23
+0x41e60                          # HSG0_FIB_EXT_REG24
+0x41e64                          # HSG0_FIB_EXT_REG25
+0x41e68                          # HSG0_FIB_EXT_REG26
+0x41e6c                          # HSG0_FIB_EXT_REG27
+0x41e70                          # HSG0_FIB_EXT_REG28
+0x41e74                          # HSG0_FIB_EXT_REG29
+0x41e78                          # HSG0_FIB_EXT_REG30
+0x41e7c                          # HSG0_FIB_EXT_REG31

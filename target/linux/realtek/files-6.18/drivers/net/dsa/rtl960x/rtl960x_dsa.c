@@ -931,17 +931,19 @@ rtl960x_dsa_preferred_default_local_cpu_port(struct dsa_switch *ds)
 /* Bring the sds0 SerDes common IP out of reset (SoC analog block, own ioremap). */
 static void rtl960x_sds0_common_ip_enable(struct rtl960x_dsa *priv)
 {
-	u32 val;
-
+unsigned int val;
 	if (!priv->soc_base){
 	printk("%s:%d ERROR - no soc base\n", __func__, __LINE__);
 		return;
 		}
 
-	val = ioread32(priv->soc_base + RTL960X_SOC_SDS_COMMON_IP);
-	val |= RTL960X_SOC_COMMON_IP_EN;
-	iowrite32(val, priv->soc_base + RTL960X_SOC_SDS_COMMON_IP);
-
+	/*
+	 * Match the working u-boot bootstrap exactly: a single write of
+	 * 0x20000002 (bit29 common-IP enable | bit1) to 0x600. u-boot does NOT
+	 * poke 0x508, so drop that write (inherited earlier from the SDK ref).
+	 */
+	iowrite32(RTL960X_SOC_COMMON_IP_EN,
+		  priv->soc_base + RTL960X_SOC_SDS_COMMON_IP);
 	val = ioread32(priv->soc_base + RTL960X_SOC_SDS_CLK_CTRL);
 	val |= RTL960X_SOC_SDS_CLK_EN;
 	iowrite32(val, priv->soc_base + RTL960X_SOC_SDS_CLK_CTRL);
@@ -964,9 +966,13 @@ static int rtl960x_sds0_indirect_write(struct rtl960x_dsa *priv, u32 cmd, u32 da
 	if (ret)
 		return ret;
 
-	return regmap_read_poll_timeout(priv->map, RTL960X_WSDS_HSG0_DIG_01, val,
+	mdelay(10);// For test
+
+	ret = regmap_read_poll_timeout(priv->map, RTL960X_WSDS_HSG0_DIG_01, val,
 					!FIELD_GET(RTL960X_CFG_SDS_MDX_REQ, val),
 					10, 100000);
+	mdelay(10);// For another test
+	return ret;
 }
 
 /*
@@ -998,6 +1004,7 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 	if (ret)
 		return ret;
 
+#if 0
 	/* Step 2: force the link down on port 6. */
 	ret = regmap_clear_bits(priv->map,
 				RTL960X_FORCE_P_ABLTY_REG(RTL960X_SDS0_PORT),
@@ -1009,16 +1016,28 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 			   0xffff);
 	if (ret)
 		goto out;
+#else // Follow bootloader
+	ret = regmap_write(priv->map,
+				RTL960X_FORCE_P_ABLTY_REG(RTL960X_SDS0_PORT),
+				0);
+	if (ret)
+		goto out;
+	ret = regmap_write(priv->map,
+			   RTL960X_ABLTY_FORCE_MODE_REG(RTL960X_SDS0_PORT),
+			   0xbfff);
+	if (ret)
+		goto out;
+#endif
 
 	/* Step 3: stop the SerDes clock. */
-	ret = regmap_set_bits(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
+	ret = regmap_write(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
 			      RTL960X_SDS_CMD_STOP_GLI_CLK);
 	if (ret)
 		goto out;
 	mdelay(100);
 
 	/* Step 4a: release the SerDes MDIO reset. */
-	ret = regmap_set_bits(priv->map, RTL960X_WSDS_HSG0_ANA_00,
+	ret = regmap_write(priv->map, RTL960X_WSDS_HSG0_ANA_00,
 			      RTL960X_CFG_MDIO_RSTB);
 	if (ret)
 		goto out;
@@ -1035,6 +1054,7 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 	if (ret)
 		goto out;
 
+#if 0
 	/* Step 4c: PLL select — SPDSEL_SGMII_USB3=1 (PLL/2), SGMII_SEL_USB3=0. */
 	ret = regmap_update_bits(priv->map, RTL960X_CPU_PLL_CTRL_DUMMY,
 				 RTL960X_SPDSEL_SGMII_USB3,
@@ -1046,6 +1066,12 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 				 0);
 	if (ret)
 		goto out;
+#else
+	ret = regmap_write(priv->map, RTL960X_CPU_PLL_CTRL_DUMMY,
+				 0x40000424); // From running board
+	if (ret)
+		goto out;
+#endif
 
 	/* Step 4d: load the sds0-lane analog blobs through the doorbell. */
 	for (i = 0; i < ARRAY_SIZE(rtl960x_sds0_ana_tbl); i++) {
@@ -1056,6 +1082,7 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 			goto out;
 	}
 
+#if 0
 	/* Step 4e: reset SDS — 0x1f then the target mode. */
 	ret = regmap_update_bits(priv->map, RTL960X_SDS_CFG(1),
 				 RTL960X_CFG_SDS_MODE_MASK, RTL960X_SDS_MODE_RESET);
@@ -1065,6 +1092,16 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 				 RTL960X_CFG_SDS_MODE_MASK, mode);
 	if (ret)
 		goto out;
+#else // Follow bootloader
+	ret = regmap_write(priv->map, RTL960X_SDS_CFG(1),
+				 0x3f);
+	if (ret)
+		goto out;
+	ret = regmap_write(priv->map, RTL960X_SDS_CFG(1),
+				 0x32);
+	if (ret)
+		goto out;
+#endif
 
 #if 0 // It's for 2500base-X
 	/* Step 4f: fiber regs — PDOWN=0, silent-start disable. */
@@ -1086,12 +1123,15 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 	mdelay(100);
 
 	/* Step 6: PATCH_PHY_DONE. */
+#if 0 /* u-boot does not write this; keep disabled to match the working ref */
 	ret = regmap_set_bits(priv->map, RTL960X_WRAP_GPHY_MISC,
 			      RTL960X_PATCH_PHY_DONE);
 	if (ret)
 		goto out;
+#endif
 
-	/* Step 7: switch the sds0 line rate to 2500M. */
+	/* Step 7: switch the sds0 line rate to 2500M. Required: working FW has
+ * LINE_RATE_2500M_0 = 0xcffff => EN_RATE_2500M (bit19) = 1, RATE(18:0)=0x4ffff. */
 	ret = regmap_update_bits(priv->map, RTL960X_LINE_RATE_2500M_0,
 				 RTL960X_EN_RATE_2500M,
 				 RTL960X_EN_RATE_2500M);
@@ -1108,11 +1148,18 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 	 * reference LAN_SDS_MODE_HSGMII_PHY case. Without this the TX/RX
 	 * framing stays in the default role and the SerDes<->PHY link never
 	 * comes up. */
+#if 0
 	// TODO test with 0
 	ret = regmap_set_bits(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
 			      RTL960X_SDS_PHY_MODE);
 	if (ret)
 		goto out;
+#else // Follow bootloader
+	ret = regmap_write(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
+			      0);
+	if (ret)
+		goto out;
+#endif
 
 out:
 	/*
@@ -1124,7 +1171,9 @@ out:
 	regmap_write(priv->map,
 		     RTL960X_ABLTY_FORCE_MODE_REG(RTL960X_SDS0_PORT), ab_fm);
 	regmap_write(priv->map,
-		     RTL960X_FORCE_P_ABLTY_REG(RTL960X_SDS0_PORT), ab);
+		     RTL960X_FORCE_P_ABLTY_REG(RTL960X_SDS0_PORT), 0x1015);
+	/* 0x1015 matches working FW: SPEED01=1|SPEED23=1 => 2500M, DUPLEX, LINK,
+	 * pause bits clear (FW uses 0x1015, not 0x1075). */
 
 	return ret;
 }
@@ -1269,9 +1318,12 @@ static void rtl960x_dsa_mac_link_up(struct phylink_config *config,
 	ab |= FIELD_PREP(RTL960X_FORCE_P_ABLTY_SPEED_MASK, spd & 0x3);
 	ab |= FIELD_PREP(RTL960X_FORCE_P_ABLTY_SPEED23_MASK, spd >> 2);
 
+	/* Write the computed ability (for 2500/full this = 0x1015, matching the
+	 * working FW; the pause bits stay clear) and use ABLTY_FORCE_MODE =
+	 * 0xbfff exactly like the FW/bootstrap — not 0xffff. */
 	regmap_write(priv->map, RTL960X_FORCE_P_ABLTY_REG(dp->index), ab);
 	regmap_write(priv->map, RTL960X_ABLTY_FORCE_MODE_REG(dp->index),
-		     0xffff);
+		     0xbfff);
 
 	dev_dbg(priv->dev, "port %d: sds0 forced %d%s%s%s => ability 0x%x\n",
 		dp->index, speed,
