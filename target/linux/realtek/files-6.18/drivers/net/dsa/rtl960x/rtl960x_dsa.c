@@ -149,13 +149,13 @@
 #define RTL960X_SDS0_PORT			6
 
 /* Switch-core registers (offsets relative to 0x1b000000, via priv->map). */
-#define   RTL960X_SDS_CFG(_idx)		(0x270 + (_idx) * 0x20)
+#define   RTL960X_SDS_CFG(_idx)		(0x270 + (_idx) * 4)
 #define     RTL960X_CFG_COMBO_SDS_EN	BIT(5)
 #define     RTL960X_CFG_SDS_MODE_MASK	GENMASK(4, 0)
 #define   RTL960X_SDS_MODE_HSGMII		0x12	/* primary: 2.5G copper */
 #define   RTL960X_SDS_MODE_2500BASEX		0x16	/* fallback if HSGMII no link */
 #define   RTL960X_SDS_MODE_RESET			0x1f
-#define   RTL960X_UTP_FIBER_AUTODET(_idx)	(0x2c0 + (_idx) * 0x20)
+#define   RTL960X_UTP_FIBER_AUTODET(_idx)	(0x2c0 + (_idx) * 4)
 #define     RTL960X_SDS_CMD_STOP_GLI_CLK	BIT(8)
 #define     RTL960X_SDS_PHY_MODE		BIT(10)
 #define   RTL960X_CPU_PLL_CTRL_DUMMY		0x354
@@ -182,7 +182,7 @@
 #define RTL960X_SOC_SIZE			0x1000
 /* "Enable common IP" pokes, mandatory before the WSDS_HSG0 window writes. */
 #define   RTL960X_SOC_SDS_COMMON_IP		0x600
-#define     RTL960X_SOC_COMMON_IP_EN		BIT(29)
+#define     RTL960X_SOC_COMMON_IP_EN		(BIT(29) | BIT(1))
 #define   RTL960X_SOC_SDS_CLK_CTRL		0x508
 #define     RTL960X_SOC_SDS_CLK_EN		(BIT(27) | BIT(28))
 
@@ -1025,15 +1025,25 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 
 	/* Step 4b: combo enable + serial mode on sds0 (index 1). */
 	ret = regmap_update_bits(priv->map, RTL960X_SDS_CFG(1),
-				 RTL960X_CFG_COMBO_SDS_EN | RTL960X_CFG_SDS_MODE_MASK,
-				 RTL960X_CFG_COMBO_SDS_EN | mode);
+				 RTL960X_CFG_COMBO_SDS_EN,
+				 RTL960X_CFG_COMBO_SDS_EN);
+	if (ret)
+		goto out;
+	ret = regmap_update_bits(priv->map, RTL960X_SDS_CFG(1),
+				 RTL960X_CFG_SDS_MODE_MASK,
+				 mode);
 	if (ret)
 		goto out;
 
 	/* Step 4c: PLL select — SPDSEL_SGMII_USB3=1 (PLL/2), SGMII_SEL_USB3=0. */
 	ret = regmap_update_bits(priv->map, RTL960X_CPU_PLL_CTRL_DUMMY,
-				 RTL960X_SPDSEL_SGMII_USB3 | RTL960X_SGMII_SEL_USB3,
+				 RTL960X_SPDSEL_SGMII_USB3,
 				 FIELD_PREP(RTL960X_SPDSEL_SGMII_USB3, 1));
+	if (ret)
+		goto out;
+	ret = regmap_update_bits(priv->map, RTL960X_CPU_PLL_CTRL_DUMMY,
+				 RTL960X_SGMII_SEL_USB3,
+				 0);
 	if (ret)
 		goto out;
 
@@ -1056,6 +1066,7 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 	if (ret)
 		goto out;
 
+#if 0 // It's for 2500base-X
 	/* Step 4f: fiber regs — PDOWN=0, silent-start disable. */
 	ret = regmap_clear_bits(priv->map, RTL960X_HSG0_FIB_REG0,
 				RTL960X_FP_CFG_FIB_PDOWN);
@@ -1065,6 +1076,7 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 				RTL960X_FEP_CFG_TX_MODE);
 	if (ret)
 		goto out;
+#endif
 
 	/* Step 5: restore the SerDes clock. */
 	ret = regmap_clear_bits(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
@@ -1081,8 +1093,13 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 
 	/* Step 7: switch the sds0 line rate to 2500M. */
 	ret = regmap_update_bits(priv->map, RTL960X_LINE_RATE_2500M_0,
-				 RTL960X_EN_RATE_2500M | RTL960X_RATE_MASK,
-				 RTL960X_EN_RATE_2500M | RTL960X_RATE_2500M);
+				 RTL960X_EN_RATE_2500M,
+				 RTL960X_EN_RATE_2500M);
+	if (ret)
+		goto out;
+	ret = regmap_update_bits(priv->map, RTL960X_LINE_RATE_2500M_0,
+				 RTL960X_RATE_MASK,
+				 RTL960X_RATE_2500M);
 	if (ret)
 		goto out;
 
@@ -1091,6 +1108,7 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 	 * reference LAN_SDS_MODE_HSGMII_PHY case. Without this the TX/RX
 	 * framing stays in the default role and the SerDes<->PHY link never
 	 * comes up. */
+	// TODO test with 0
 	ret = regmap_set_bits(priv->map, RTL960X_UTP_FIBER_AUTODET(1),
 			      RTL960X_SDS_PHY_MODE);
 	if (ret)
