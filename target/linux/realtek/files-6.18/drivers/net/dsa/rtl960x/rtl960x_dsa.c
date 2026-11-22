@@ -6,6 +6,8 @@
  * rtl960x_dsa_phylink_get_caps() describes the ports this driver supports.
  */
 
+#define DEBUG
+
 #include <linux/bitfield.h>
 #include <linux/delay.h>
 #include <linux/if_bridge.h>
@@ -27,10 +29,14 @@
 /* Forced MAC ability of a port, used to force the CPU ports' link up */
 #define RTL960X_FORCE_P_ABLTY_REG(_port)	(0x1cc + (_port) * 4)
 #define   RTL960X_FORCE_P_ABLTY_NWAY		BIT(7)
+#define   RTL960X_FORCE_P_ABLTY_TXPAUSE		BIT(6)
+#define   RTL960X_FORCE_P_ABLTY_RXPAUSE		BIT(5)
 #define   RTL960X_FORCE_P_ABLTY_LINK		BIT(4)
 #define   RTL960X_FORCE_P_ABLTY_DUPLEX		BIT(2)
-#define   RTL960X_FORCE_P_ABLTY_SPEED_MASK	GENMASK(1, 0)
-#define   RTL960X_FORCE_P_ABLTY_SPEED_1000	2
+#define   RTL960X_FORCE_P_ABLTY_SPEED_MASK	GENMASK(1, 0)	/* SPEED01 */
+#define   RTL960X_FORCE_P_ABLTY_SPEED23_MASK	GENMASK(13, 12)
+#define   RTL960X_FORCE_P_ABLTY_SPEED_1000	2	/* PORT_SPEED_1000M */
+#define   RTL960X_FORCE_P_ABLTY_SPEED_2500	5	/* PORT_SPEED_2500M */
 #define RTL960X_ABLTY_FORCE_MODE_REG(_port)	(0x238 + (_port) * 4)
 
 /*
@@ -926,8 +932,10 @@ static void rtl960x_sds0_common_ip_enable(struct rtl960x_dsa *priv)
 {
 	u32 val;
 
-	if (!priv->soc_base)
+	if (!priv->soc_base){
+	printk("%s:%d ERROR - no soc base\n", __func__, __LINE__);
 		return;
+		}
 
 	val = ioread32(priv->soc_base + RTL960X_SOC_SDS_COMMON_IP);
 	val |= RTL960X_SOC_COMMON_IP_EN;
@@ -1156,9 +1164,23 @@ static void rtl960x_dsa_mac_link_down(struct phylink_config *config,
 				      unsigned int mode,
 				      phy_interface_t interface)
 {
+	// TODO do admin state for all ports (FORCE_P_ABILITY)
 	struct dsa_port *dp = dsa_phylink_to_port(config);
-	printk("\n%s:%d Enter!\n", __func__, __LINE__);
-	printk("Config: dev %s\n", dp->name);
+	struct rtl960x_dsa *priv = dp->ds->priv;
+
+	/*
+	 * The internal GPHYs (0-3) and the CPU ports (9/10) sync speed/duplex
+	 * in hardware, so nothing to program here. Port 6 (sds0, 2.5G SerDes
+	 * WAN) MAC is force-configured, so drop its forced link on link down
+	 * so the switch MAC tracks the external PHY.
+	 */
+//	if (dp->index != RTL960X_SDS0_PORT)
+//		return;
+
+	dev_dbg(priv->dev, "port %d: sds0 link down\n", dp->index);
+
+	regmap_clear_bits(priv->map, RTL960X_FORCE_P_ABLTY_REG(dp->index),
+			  RTL960X_FORCE_P_ABLTY_LINK);
 }
 
 static void rtl960x_dsa_mac_link_up(struct phylink_config *config,
@@ -1169,13 +1191,61 @@ static void rtl960x_dsa_mac_link_up(struct phylink_config *config,
 				    bool tx_pause, bool rx_pause)
 {
 	struct dsa_port *dp = dsa_phylink_to_port(config);
-	printk("\n%s:%d Enter!\n", __func__, __LINE__);
-	printk("Config: dev %s\n", dp->name);
+	struct rtl960x_dsa *priv = dp->ds->priv;
+	u32 ab;
+	unsigned int spd;
+
 	/*
-	 * The internal GPHYs and the switch MAC sync speed/duplex in hardware,
-	 * so nothing to program here; phylink uses the PHY link state to drive
-	 * the per-port netdev carrier.
+	 * The internal GPHYs (0-3) and the CPU ports (9/10) sync speed/duplex
+	 * in hardware, so nothing to program here. Port 6 (sds0, 2.5G SerDes
+	 * WAN) MAC does not self-sync with the external PHY, so force its
+	 * ability to the negotiated link parameters.
 	 */
+//	if (dp->index != RTL960X_SDS0_PORT)
+//		return;
+
+	switch (speed) {
+	case SPEED_10:
+		spd = 0;	/* PORT_SPEED_10M */
+		break;
+	case SPEED_100:
+		spd = 1;	/* PORT_SPEED_100M */
+		break;
+	case SPEED_1000:
+		spd = RTL960X_FORCE_P_ABLTY_SPEED_1000;
+		break;
+	case SPEED_2500:
+		spd = RTL960X_FORCE_P_ABLTY_SPEED_2500;
+		break;
+	default:
+		dev_warn(priv->dev, "port %d: unhandled sds0 speed %d\n",
+			 dp->index, speed);
+		spd = RTL960X_FORCE_P_ABLTY_SPEED_1000;
+		break;
+	}
+
+	ab = RTL960X_FORCE_P_ABLTY_LINK;
+	if (duplex == DUPLEX_FULL)
+		ab |= RTL960X_FORCE_P_ABLTY_DUPLEX;
+	if (tx_pause)
+		ab |= RTL960X_FORCE_P_ABLTY_TXPAUSE;
+	if (rx_pause)
+		ab |= RTL960X_FORCE_P_ABLTY_RXPAUSE;
+	/*
+	 * speed is the full rtk PORT_SPEED_* value: low two bits land in the
+	 * SPEED01 field (b[1:0]), the rest in SPEED23 (b[13:12]).
+	 */
+	ab |= FIELD_PREP(RTL960X_FORCE_P_ABLTY_SPEED_MASK, spd & 0x3);
+	ab |= FIELD_PREP(RTL960X_FORCE_P_ABLTY_SPEED23_MASK, spd >> 2);
+
+	regmap_write(priv->map, RTL960X_FORCE_P_ABLTY_REG(dp->index), ab);
+	regmap_write(priv->map, RTL960X_ABLTY_FORCE_MODE_REG(dp->index),
+		     0xffff);
+
+	dev_dbg(priv->dev, "port %d: sds0 forced %d%s%s%s => ability 0x%x\n",
+		dp->index, speed,
+		duplex == DUPLEX_FULL ? "/full" : "/half",
+		tx_pause ? ",txpause" : "", rx_pause ? ",rxpause" : "", ab);
 }
 
 static const struct phylink_mac_ops rtl960x_dsa_phylink_mac_ops = {
@@ -1249,10 +1319,12 @@ static int rtl960x_dsa_probe(struct platform_device *pdev)
 	 * take effect (port 6 stays down); GPHY/CPU ports are unaffected.
 	 */
 	priv->soc_base = devm_ioremap(dev, RTL960X_SOC_BASE, RTL960X_SOC_SIZE);
-	if (!priv->soc_base)
+	if (!priv->soc_base){
 		dev_warn(dev,
 			 "failed to ioremap SoC block at 0x%x; port-6 sds0 SerDes unavailable\n",
 			 RTL960X_SOC_BASE);
+		return -1;
+	}
 
 	/* sds0 not programmed yet; mac_config will trigger the first setup. */
 	priv->sds0_mode = -1;
