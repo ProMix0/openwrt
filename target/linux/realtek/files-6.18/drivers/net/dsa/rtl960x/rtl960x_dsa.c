@@ -174,8 +174,20 @@
 #define   RTL960X_WSDS_HSG0_DIG_02		0x41038
 #define   RTL960X_HSG0_FIB_REG0			0x41c00
 #define     RTL960X_FP_CFG_FIB_PDOWN		BIT(11)
+#define   RTL960X_HSG0_FIB_REG5			0x41c14
+#define     RTL960X_FP_CFG_FIB_RX_CFG_REG	GENMASK(15, 0)
+#define   RTL960X_HSG0_FIB_REG6			0x41c18
+#define     RTL960X_FP_CFG_FIB_RXPAGE		BIT(1)
 #define   RTL960X_HSG0_FIB_EXT_REG19		0x41e4c
 #define     RTL960X_FEP_CFG_TX_MODE		GENMASK(15, 14)
+#define   RTL960X_HSG0_FIB_EXT_REG21		0x41e54
+#define     RTL960X_FEP_TX_EN_FIB1G		BIT(15)
+/*
+ * Vendor-blob FIB TX/RX config constants (working firmware values, not
+ * present in the reference SDK sources). See 2p5g-serdes-port6-analysis.md.
+ */
+#define   RTL960X_FIRMWARE_FIB_REG5		0xf440
+#define   RTL960X_FIRMWARE_FIB_EXT_REG21	0xe003
 
 /* SoC analog (IO) block — separate ioremap at fixed 0xB8000000. */
 #define RTL960X_SOC_BASE			0xb8000000
@@ -1113,6 +1125,38 @@ static int rtl960x_sds0_set_mode(struct rtl960x_dsa *priv, unsigned int mode)
 				RTL960X_FEP_CFG_TX_MODE);
 	if (ret)
 		goto out;
+#else
+	/*
+	 * Step 4f: fiber (FIB) transceiver config. The analog window, PLL,
+	 * line-rate and UTP blocks all match the working firmware; the only
+	 * remaining live diffs were the FIB TX/RX enable/config registers that
+	 * the reference SDK never programs (vendor blob constants). Program
+	 * them here to match the working firmware:
+	 *   - FIB_REG5  (0x41c14): FP_CFG_FIB_RX_CFG_REG = 0xf440 (RX config)
+	 *   - FIB_REG6  (0x41c18): FP_CFG_FIB_RXPAGE     = 1        (RX page)
+	 *   - FIB_EXT_REG21 (0x41e54): FEP_TX_EN_FIB1G  = 1 -> 0xe003 (TX enable)
+	 */
+	ret = regmap_write(priv->map, RTL960X_HSG0_FIB_REG5,
+			   RTL960X_FIRMWARE_FIB_REG5);
+	if (ret)
+		goto out;
+	ret = regmap_set_bits(priv->map, RTL960X_HSG0_FIB_REG6,
+			       RTL960X_FP_CFG_FIB_RXPAGE);
+	if (ret)
+		goto out;
+	ret = regmap_write(priv->map, RTL960X_HSG0_FIB_EXT_REG21,
+			   RTL960X_FIRMWARE_FIB_EXT_REG21);
+	if (ret)
+		goto out;
+	/* Keep PDOWN=0 and silent-start disabled, matching the firmware. */
+//	ret = regmap_clear_bits(priv->map, RTL960X_HSG0_FIB_REG0,
+//				RTL960X_FP_CFG_FIB_PDOWN);
+//	if (ret)
+//		goto out;
+//	ret = regmap_clear_bits(priv->map, RTL960X_HSG0_FIB_EXT_REG19,
+//				RTL960X_FEP_CFG_TX_MODE);
+//	if (ret)
+//		goto out;
 #endif
 
 	/* Step 5: restore the SerDes clock. */
