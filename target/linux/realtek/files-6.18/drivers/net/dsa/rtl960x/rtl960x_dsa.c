@@ -7,11 +7,13 @@
  */
 
 #include <linux/bitfield.h>
+#include <linux/bitmap.h>
 #include <linux/if_bridge.h>
 #include <linux/if_vlan.h>
 #include <linux/mfd/syscon.h>
 #include <linux/module.h>
 #include <linux/of.h>
+#include <linux/pcs/pcs.h>
 #include <linux/phy.h>
 #include <linux/phylink.h>
 #include <linux/platform_device.h>
@@ -26,11 +28,57 @@
 /* Forced MAC ability of a port, used to force the CPU ports' link up */
 #define RTL960X_FORCE_P_ABLTY_REG(_port)	(0x1cc + (_port) * 4)
 #define   RTL960X_FORCE_P_ABLTY_NWAY		BIT(7)
+#define   RTL960X_FORCE_P_ABLTY_TX_PAUSE	BIT(6)
+#define   RTL960X_FORCE_P_ABLTY_RX_PAUSE	BIT(5)
 #define   RTL960X_FORCE_P_ABLTY_LINK		BIT(4)
 #define   RTL960X_FORCE_P_ABLTY_DUPLEX		BIT(2)
 #define   RTL960X_FORCE_P_ABLTY_SPEED_MASK	GENMASK(1, 0)
+#define   RTL960X_FORCE_P_ABLTY_SPEED23_MASK	GENMASK(13, 12)
 #define   RTL960X_FORCE_P_ABLTY_SPEED_1000	2
 #define RTL960X_ABLTY_FORCE_MODE_REG(_port)	(0x238 + (_port) * 4)
+#define   RTL960X_ABLTY_FORCE_MODE_ENABLE	0xbfff
+
+/*
+ * SerDes (SDS) programming for port 6 ("HSG0"), ported 1:1 from the vendor
+ * SDK's _rtl9607c_lan_sds0_modeV3_set() (chip rev C, SGMII_Patch_20211214).
+ * Register offsets are in the switch0 register space, identical to the SDK's
+ * rtk_rtl9607c_reg_list.c (offset, 4-byte per-index stride for arrayed regs).
+ *
+ * The "common IP enable" registers live in the soc peripheral space instead
+ * (SDK 0xB8000600 / 0xB8000508) and are handled via ioremap in probe().
+ */
+#define RTL960X_WRAP_GPHY_MISC			0x114
+#define   RTL960X_PATCH_PHY_DONE		BIT(0)
+#define RTL960X_CPU_PLL_CTRL_DUMMY		0x354
+#define   RTL960X_SPDSEL_SGMII_USB3_MASK	GENMASK(31, 30)
+#define   RTL960X_SGMII_SEL_USB3		BIT(29)
+#define RTL960X_SDS_CFG_REG(_sds)		(0x270 + (_sds) * 4)
+#define   RTL960X_CFG_COMBO_SDS_EN		BIT(5)
+#define   RTL960X_CFG_SDS_MODE_MASK		GENMASK(4, 0)
+#define RTL960X_UTP_FIBER_AUTODET_REG(_sds)	(0x2c0 + (_sds) * 4)
+#define   RTL960X_SDS_PHY_MODE			BIT(10)
+#define   RTL960X_SDS_CMD_STOP_GLI_CLK		BIT(8)
+#define RTL960X_LINE_RATE_2500M_0		0x2d96c
+#define   RTL960X_EN_RATE_2500M			BIT(19)
+#define   RTL960X_RATE_MASK			GENMASK(18, 0)
+#define RTL960X_WSDS_HSG0_ANA_00		0x41000
+#define   RTL960X_CFG_MDIO_RSTB			BIT(3)
+#define RTL960X_WSDS_HSG0_DIG_01		0x41034
+#define   RTL960X_CFG_SDS_MDX_REQ		BIT(15)
+#define RTL960X_WSDS_HSG0_DIG_02		0x41038
+
+/* Port 6 is the first (index 1) HSGMII-capable SerDes, "HSG0" */
+#define RTL960X_SDS_HSG0			1
+
+/* CFG_SDS_MODE field codes (RTL960X_CFG_SDS_MODE_MASK) */
+#define RTL960X_SDS_MODE_SGMII			0x2
+#define RTL960X_SDS_MODE_RESET			0x1f
+
+/* "Enable common IP" physical addresses (SDK 0xB8000600 / 0xB8000508) */
+#define RTL960X_IP_COMMON_ADDR		0x18000600
+#define   RTL960X_IP_COMMON_BIT		BIT(29)
+#define RTL960X_IP_EN_ADDR		0x18000508
+#define   RTL960X_IP_EN_BITS		(BIT(27) | BIT(28))
 
 #define RTL960X_CPU_TAG_INSERT_CTRL		(0x230f4)
 #define RTL960X_CPU_TAG_AWARE_CTRL		(0x230f8)
@@ -893,9 +941,21 @@ static int rtl960x_port_bridge_flags(struct dsa_switch *ds, int port,
 	return 0;
 }
 
+static int rtl960x_dsa_phylink_fill_available_pcs(struct phylink_config *config,
+						  struct phylink_pcs **available_pcs,
+						  unsigned int num_possible_pcs)
+{
+	struct dsa_port *dp = dsa_phylink_to_port(config);
+
+	return fwnode_phylink_pcs_parse(of_fwnode_handle(dp->dn),
+					available_pcs, num_possible_pcs);
+}
+
 static void rtl960x_dsa_phylink_get_caps(struct dsa_switch *ds, int port,
 					 struct phylink_config *config)
 {
+	struct dsa_port *dp = dsa_to_port(ds, port);
+
 	switch (port) {
 	/* Ports connected to the integrated GPHYs. There is no MII pinout. */
 	case 0 ... 3:
@@ -924,15 +984,41 @@ static void rtl960x_dsa_phylink_get_caps(struct dsa_switch *ds, int port,
 		config->mac_capabilities = MAC_1000FD;
 		break;
 
+	case 6:
+		/*
+		 * Port 6's SerDes is configured and bound by the PCS driver
+		 * through this port's pcs-handle; the DSA driver performs no
+		 * SerDes programming here.
+		 */
+		__set_bit(PHY_INTERFACE_MODE_SGMII,
+			  config->supported_interfaces);
+
+		// TODO figure out PHYLINK_PCS_NEG_*
+		config->mac_capabilities = MAC_SYM_PAUSE | MAC_ASYM_PAUSE |
+					   MAC_10 | MAC_100 | MAC_1000FD | MAC_2500FD;
+		break;
+
 	/*
-	 * Port 5 (PON SerDes) and ports 6 and 7 (HSGMII SerDes) need SerDes
-	 * configuration this driver does not implement; port 7 as the GMAC2
-	 * CPU port is also not supported yet. Ports 4 and 8 are unused. Leave
-	 * supported_interfaces empty so phylink rejects them rather than
-	 * accepting a mode this driver never configures.
+	 * Port 5 (PON SerDes) and port 7 (HSGMII SerDes) need SerDes
+	 * configuration no driver implements; port 7 as the GMAC2 CPU port is
+	 * also not supported yet. Ports 4 and 8 are unused. Leave
+	 * supported_interfaces empty so phylink rejects these ports rather
+	 * than accepting a mode this driver never configures.
 	 */
 	default:
 		break;
+	}
+
+	/*
+	 * Bind every PCS listed in the port node's pcs-handle (like the
+	 * rtl83xx/rtl93xx DSA driver does): phylink then selects the PCS for
+	 * the supported interfaces instead of the missing mac_select_pcs.
+	 */
+	config->num_possible_pcs = fwnode_phylink_pcs_count(of_fwnode_handle(dp->dn));
+	if (config->num_possible_pcs) {
+		config->fill_available_pcs = rtl960x_dsa_phylink_fill_available_pcs;
+		bitmap_copy(config->pcs_interfaces, config->supported_interfaces,
+			    PHY_INTERFACE_MODE_MAX);
 	}
 }
 
@@ -969,16 +1055,16 @@ static int rtl960x_port_max_mtu(struct dsa_switch *ds, int port)
 	return RTL960X_MAX_PACKET_LENGTH - RTL960X_FRAME_OVERHEAD;
 }
 
-static void rtl960x_dsa_mac_config(struct phylink_config *config,
-				   unsigned int mode,
-				   const struct phylink_link_state *state)
-{
-}
-
 static void rtl960x_dsa_mac_link_down(struct phylink_config *config,
 				      unsigned int mode,
 				      phy_interface_t interface)
 {
+	struct dsa_port *dp = dsa_phylink_to_port(config);
+	struct rtl960x_dsa *priv = dp->ds->priv;
+	if (dp->index != 6)
+		return;
+	regmap_write(priv->map, RTL960X_FORCE_P_ABLTY_REG(6), 0);
+	regmap_write(priv->map, RTL960X_ABLTY_FORCE_MODE_REG(6), 0xbfff);
 }
 
 static void rtl960x_dsa_mac_link_up(struct phylink_config *config,
@@ -988,11 +1074,73 @@ static void rtl960x_dsa_mac_link_up(struct phylink_config *config,
 				    int speed, int duplex,
 				    bool tx_pause, bool rx_pause)
 {
+	struct dsa_port *dp = dsa_phylink_to_port(config);
+	struct rtl960x_dsa *priv = dp->ds->priv;
+	u32 sdk_speed, abltry;
+	int ret;
+
 	/*
 	 * The internal GPHYs and the switch MAC sync speed/duplex in hardware,
-	 * so nothing to program here; phylink uses the PHY link state to drive
-	 * the per-port netdev carrier.
+	 * so there is nothing to program for them. Port 6 is the SGMII SerDes
+	 * MAC, which does not follow the PHY link state on its own, so force its
+	 * MAC ability to the phylink-resolved link parameters. This matches what
+	 * the SDK does in dal_rtl9607c_port_macForceAbility_set + state set.
 	 */
+	if (dp->index != 6)
+		return;
+
+	switch (speed) {
+	case SPEED_10:
+		sdk_speed = 0;		/* PORT_SPEED_10M */
+		break;
+	case SPEED_100:
+		sdk_speed = 1;		/* PORT_SPEED_100M */
+		break;
+	case SPEED_2500:
+		sdk_speed = 5;		/* PORT_SPEED_2G5 */
+		break;
+	case SPEED_1000:
+	default:
+		sdk_speed = 2;		/* PORT_SPEED_1000M */
+		break;
+	}
+
+	/* SPEED01_ABLTY <-> speed[1:0], SPEED23_ABLTY <-> speed[3:2] */
+	abltry = FIELD_PREP(RTL960X_FORCE_P_ABLTY_SPEED_MASK, sdk_speed & 0x3) |
+		 FIELD_PREP(RTL960X_FORCE_P_ABLTY_SPEED23_MASK, sdk_speed >> 2) |
+		 RTL960X_FORCE_P_ABLTY_LINK;
+// Hardcoded in SDK
+//	if (duplex == DUPLEX_FULL)
+		abltry |= RTL960X_FORCE_P_ABLTY_DUPLEX;
+//	if (tx_pause)
+//		abltry |= RTL960X_FORCE_P_ABLTY_TX_PAUSE;
+//	if (rx_pause)
+//		abltry |= RTL960X_FORCE_P_ABLTY_RX_PAUSE;
+
+	ret = regmap_write(priv->map, RTL960X_FORCE_P_ABLTY_REG(6), abltry);
+	if (ret)
+		dev_err(priv->dev,
+			"failed to force port 6 MAC ability: %pe\n",
+			ERR_PTR(ret));
+
+	ret = regmap_write(priv->map, RTL960X_ABLTY_FORCE_MODE_REG(6),
+			   RTL960X_ABLTY_FORCE_MODE_ENABLE);
+	if (ret)
+		dev_err(priv->dev,
+			"failed to enable port 6 force mode: %pe\n",
+			ERR_PTR(ret));
+}
+
+/*
+ * Port 6's SerDes bring-up is owned by the PCS driver via the port's
+ * pcs-handle; there is no MAC-side configuration left to do. The callback
+ * stays because phylink calls mac_config unconditionally.
+ */
+static void rtl960x_dsa_mac_config(struct phylink_config *config,
+				   unsigned int mode,
+				   const struct phylink_link_state *state)
+{
+// TODO manage admin port state
 }
 
 static const struct phylink_mac_ops rtl960x_dsa_phylink_mac_ops = {
