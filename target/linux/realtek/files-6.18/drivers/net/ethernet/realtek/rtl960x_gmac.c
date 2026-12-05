@@ -175,6 +175,8 @@ static int rtl960x_gmac_init_rings(struct rtl960x_gmac *priv)
 	BUILD_BUG_ON(RX_DATA_OFF + RX_BUF_SIZE +
 		     SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) > RX_FRAG_SIZE);
 
+	BUILD_BUG_ON(!IS_ALIGNED(RX_DATA_OFF + RX_SHIFT + ETH_HLEN, 16));
+
 	/* Populate RX ring with page pool fragments; HW owns each filled descriptor. */
 	for (i = 0; i < RX_RING_SIZE; i++) {
 		struct rtl960x_rx_desc *d = &priv->rx_ring[i];
@@ -187,7 +189,7 @@ static int rtl960x_gmac_init_rings(struct rtl960x_gmac *priv)
 
 		priv->rx_page[i] = page;
 		priv->rx_off[i] = off;
-		d->addr = page_pool_get_dma_addr(page) + off;
+		d->addr = page_pool_get_dma_addr(page) + off + RX_DATA_OFF;
 		d->opts2 = 0;
 		d->opts3 = 0;
 		d->opts1 = DESC_OWN | FIELD_PREP(DESC_LEN_MASK, RX_BUF_SIZE);
@@ -336,6 +338,7 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 
 		len -= ETH_FCS_LEN;
 
+// TODO copy to new skb if packet is small
 		/*
 		 * Avoid complex error handling by allocating the replacement
 		 * fragment before consuming the received page: on any failure
@@ -350,10 +353,10 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 
 		page = priv->rx_page[priv->rx_head];
 		off = priv->rx_off[priv->rx_head];
-		page_pool_dma_sync_for_cpu(priv->rx_pool, page, off + RX_HEADROOM,
-					   len);
+		page_pool_dma_sync_for_cpu(priv->rx_pool, page, off,
+					   RX_FRAG_SIZE);
 
-		skb = napi_build_skb(page_address(page) + off + RX_DATA_OFF, RX_FRAG_SIZE);
+		skb = napi_build_skb(page_address(page) + off, RX_FRAG_SIZE);
 		if (unlikely(!skb)) {
 			/*
 			 * The page was just synced for the CPU, so it must not
@@ -363,7 +366,8 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 			page_pool_put_full_page(priv->rx_pool, page, true);
 			priv->rx_page[priv->rx_head] = new_page;
 			priv->rx_off[priv->rx_head] = new_off;
-			d->addr = page_pool_get_dma_addr(new_page) + new_off;
+			// TODO consider using helpers for page to addr and addr to page
+			d->addr = page_pool_get_dma_addr(new_page) + new_off + RX_DATA_OFF;
 			dev->stats.rx_dropped++;
 			goto rearm;
 		}
@@ -378,7 +382,7 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 
 		priv->rx_page[priv->rx_head] = new_page;
 		priv->rx_off[priv->rx_head] = new_off;
-		d->addr = page_pool_get_dma_addr(new_page) + new_off;
+		d->addr = page_pool_get_dma_addr(new_page) + new_off + RX_DATA_OFF;
 
 rearm:
 		dma_wmb();
@@ -767,6 +771,7 @@ static int rtl960x_gmac_probe(struct platform_device *pdev)
 		.flags		= PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
 	};
 
+	// TODO research netmem and consider using it
 	priv->rx_pool = page_pool_create(&pp);
 	if (IS_ERR(priv->rx_pool))
 		return dev_err_probe(&pdev->dev, PTR_ERR(priv->rx_pool),
