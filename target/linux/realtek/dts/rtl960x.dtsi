@@ -114,6 +114,19 @@
 			reg = <0x63c 0x4>;
 		};
 
+		// TODO figure out registers
+		ip_en_rst_sds0: reset-controller@508 {
+			compatible = "snps,dw-low-reset";
+			#reset-cells = <1>;
+			reg = <0x508 0x4>;
+		};
+
+		ip_en_rst_sds1: reset-controller@504 {
+			compatible = "snps,dw-low-reset";
+			#reset-cells = <1>;
+			reg = <0x504 0x4>;
+		};
+
 		ecc0: ecc@1a600 {
 			compatible = "realtek,rtl9301-ecc";
 			reg = <0x1a600 0x54>;
@@ -393,24 +406,32 @@
 		};
 
 		pcs {
-			compatible = "realtek,rtl960x-pcs", "realtek,otto-pcs";
+			compatible = "realtek,rtl9607c-revB-pcs", "realtek,otto-pcs";
 			#address-cells = <1>;
 			#size-cells = <0>;
 
 			mdio-parent-bus = <&mdio_serdes>;
 			realtek,ipctrl-syscon = <&ip_ctrl>;
 
+			// TODO disable by default
 			serdes0: serdes@0 {
 				reg = <0>;
 				#pcs-cells = <1>;
+				status = "disabled";
 			};
 			serdes1: serdes@1 {
 				reg = <1>;
+				// TODO figure out no cells
 				#pcs-cells = <1>;
+				resets = <&ip_en_rst 29>, <&ip_en_rst_sds0 27>, <&ip_en_rst_sds0 28>;
+				//reset-names = "sds0";
 			};
 			serdes2: serdes@2 {
 				reg = <2>;
 				#pcs-cells = <1>;
+				// unset bit 14
+				//resets = <&ip_en_rst_sds1 14>;
+				status = "disabled";
 			};
 		};
 

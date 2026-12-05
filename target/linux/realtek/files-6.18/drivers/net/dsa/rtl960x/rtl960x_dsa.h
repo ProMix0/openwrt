@@ -39,6 +39,14 @@ struct rtl960x_dsa {
 	struct device *dev;
 	struct regmap *map;
 	/*
+	 * Port 6 MAC ability state saved by mac_prepare() ahead of a SerDes
+	 * reprogramming (which the PCS driver performs from pcs_config())
+	 * and restored by mac_finish().
+	 */
+	u32 port6_ablty;
+	u32 port6_force_mode;
+	bool port6_guarded;
+	/*
 	 * l2_lock keeps a whole FDB dump walk atomic against the FDB add/del
 	 * work items, which run from DSA's deferred workqueue, and serialises
 	 * the L2 flush engine.
