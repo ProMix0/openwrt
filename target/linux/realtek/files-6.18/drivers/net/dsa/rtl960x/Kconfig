@@ -12,6 +12,4 @@ config NET_DSA_RTL960X
 	  the DSA conduit with the rtl_otto tag protocol. The internal PHYs
 	  are reached through the RTL960x MDIO driver
 	  (MDIO_REALTEK_OTTO_RTL960X), which is enabled by default on these
-	  SoCs. The SGMII SerDes PCS driver (PCS_RTL_OTTO) and its companion
-	  SerDes MDIO bus driver (MDIO_REALTEK_OTTO_SERDES) are likewise
-	  enabled by default here and instantiate the port SerDes links.
+	  SoCs.

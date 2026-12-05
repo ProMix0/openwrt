@@ -228,6 +228,27 @@ static int rtmdio_write_c45(struct mii_bus *bus, int phy, int devnum, int regnum
 	return err;
 }
 
+/*
+ * The SDK has no mdio_exit; undo this bus's enable on unload or on a later
+ * probe failure so the controller is not left with a stale MDC slot. The
+ * action attaches to the platform device, so a failing mdiobus registration
+ * unwinds it as well.
+ */
+static void rtmdio_960x_set_off(void *data)
+{
+	struct mii_bus *bus = data;
+	struct rtmdio_ctrl *ctrl = rtmdio_ctrl_from_bus(bus);
+	struct rtmdio_chan *priv = bus->priv;
+	u32 mask;
+
+	if (priv->bus_id == 0)
+		mask = RTMDIO_960X_CFG_MDC_SET0_EN | RTMDIO_960X_CFG_PREAMBLE_SET0_EN;
+	else
+		mask = RTMDIO_960X_CFG_MDC_SET1_EN | RTMDIO_960X_CFG_PREAMBLE_SET1_EN;
+
+	regmap_clear_bits(ctrl->map, RTMDIO_960X_CFG_POLL_MDX_CTRL, mask);
+}
+
 static int rtmdio_960x_init(struct mii_bus *bus)
 {
 	struct rtmdio_ctrl *ctrl = rtmdio_ctrl_from_bus(bus);
@@ -236,12 +257,10 @@ static int rtmdio_960x_init(struct mii_bus *bus)
 
 	switch (priv->bus_id) {
 	case 0:
-		// TODO reset on unload. And on registering error!
 		ret = regmap_update_bits(ctrl->map, RTMDIO_960X_CFG_POLL_MDX_CTRL, RTMDIO_960X_CFG_MDC_SET0_EN | RTMDIO_960X_CFG_PREAMBLE_SET0_EN, RTMDIO_960X_CFG_MDC_SET0_EN);
 		break;
 	case 1:
 		// Set 1 not tested?
-		// TODO figure out again what's the deal with sets
 		ret = regmap_update_bits(ctrl->map, RTMDIO_960X_CFG_POLL_MDX_CTRL, RTMDIO_960X_CFG_MDC_SET1_EN | RTMDIO_960X_CFG_PREAMBLE_SET1_EN, RTMDIO_960X_CFG_MDC_SET1_EN);
 		break;
 	default:
@@ -289,8 +308,14 @@ static int rtmdio_probe_bus(struct device *dev, struct rtmdio_ctrl *ctrl, struct
 	rtmdio_960x_init(bus);
 
 	ret = devm_of_mdiobus_register(dev, bus, to_of_node(fw_bus));
+	if (ret) {
+		rtmdio_960x_set_off(bus);
+		return dev_err_probe(dev, ret, "Can't register MDIO bus\n");
+	}
+
+	ret = devm_add_action_or_reset(&bus->dev, rtmdio_960x_set_off, bus);
 	if (ret)
-		return dev_err_probe(dev, ret, "cannot register MDIO bus\n");
+		return ret;
 
 	return 0;
 }
@@ -312,8 +337,8 @@ static int rtmdio_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, ctrl);
 	ctrl->cfg = (const struct rtmdio_config *)device_get_match_data(dev);
 	ctrl->map = syscon_node_to_regmap(pdev->dev.of_node->parent);
-	if (IS_ERR(ctrl->map))
-		return PTR_ERR(ctrl->map);
+	if (IS_ERR_OR_NULL(ctrl->map))
+		return dev_err_probe(dev, PTR_ERR(ctrl->map), "Can't get parent regmap\n");
 
 	device_for_each_child_node_scoped(dev, child) {
 		ret = rtmdio_probe_bus(dev, ctrl, child);

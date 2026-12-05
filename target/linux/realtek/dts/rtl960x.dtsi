@@ -114,6 +114,12 @@
 			reg = <0x63c 0x4>;
 		};
 
+		ip_en_rst_sds1: reset-controller@508 {
+			compatible = "snps,dw-low-reset";
+			#reset-cells = <1>;
+			reg = <0x508 0x4>;
+		};
+
 		ecc0: ecc@1a600 {
 			compatible = "realtek,rtl9301-ecc";
 			reg = <0x1a600 0x54>;
@@ -393,7 +399,7 @@
 		};
 
 		pcs {
-			compatible = "realtek,rtl960x-pcs", "realtek,otto-pcs";
+			compatible = "realtek,rtl9607c-revB-pcs";
 			#address-cells = <1>;
 			#size-cells = <0>;
 
@@ -403,14 +409,21 @@
 			serdes0: serdes@0 {
 				reg = <0>;
 				#pcs-cells = <1>;
+				status = "disabled";
 			};
 			serdes1: serdes@1 {
 				reg = <1>;
+				// TODO figure out no cells
 				#pcs-cells = <1>;
+				// TODO consider clock/reset controller (like airoha scu)
+				// Or not, dive deeper later
+				resets = <&ip_en_rst 29>, <&ip_en_rst_sds1 27>, <&ip_en_rst_sds1 28>;
+				status = "disabled";
 			};
 			serdes2: serdes@2 {
 				reg = <2>;
 				#pcs-cells = <1>;
+				status = "disabled";
 			};
 		};
 

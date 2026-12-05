@@ -207,12 +207,17 @@
 		reg = <6>;
 		// Needed to... identification while in reset?..
 		// TODO why it's needed?
+		// TODO PHY is up and 2.5G right after probe
 		compatible = "ethernet-phy-id001c.c849", "ethernet-phy-ieee802.3-c22";
 
 		reset-gpios = <&gpio1 28 GPIO_ACTIVE_LOW>;
 		reset-deassert-us = <70000>; /* at least 68ms */
 		reset-assert-us = <15000>; /* 15ms */
 	};
+};
+
+&serdes1 {
+	status = "okay";
 };
 
 &switch0 {
