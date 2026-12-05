@@ -39,25 +39,38 @@
 #define RX_RING_SIZE		1024	/* must be a power of two, from 16 to 4096 */
 #define TX_RING_SIZE		2048
 #define RX_BUF_SIZE		1600
-#define RX_SHIFT		2	/* HW writes the frame at buf + 2 bytes */
-#define RX_MAX_FRAME_LEN	(RX_BUF_SIZE - RX_SHIFT)
+#define RX_MAX_FRAME_LEN	(RX_BUF_SIZE - NET_IP_ALIGN)
 #define TX_MIN_LEN		ETH_ZLEN
 
-/*
- * The RX DMA buffer starts RX_DATA_OFF into a 2048-byte page pool fragment so
- * the HW-written frame (at +RX_SHIFT) leaves the IP header 16-byte aligned,
- * exactly as the old netdev_alloc_skb headroom did.
- */
 #define RX_FRAG_SIZE		2048
-// TODO consider dynamic offset, respecting kernel requested headroom?
-#define RX_DATA_OFF		NET_SKB_PAD	/* fragment start of the DMA buffer */
-#define RX_HEADROOM		(RX_DATA_OFF + RX_SHIFT)	/* skb_reserve to reach data */
-#define RX_PPOOL_SIZE	\
-	(DIV_ROUND_UP(RX_RING_SIZE, PAGE_SIZE / RX_FRAG_SIZE) + 8)
 /* SW failure backstop if a TX completion interrupt is missed. */
 #define TX_TIMER_DELAY		msecs_to_jiffies(10)
 
 #define RTL960X_GMAC_REGS_DUMP_LEN	0x100
+
+/* Per-ring-slot state of the pool fragment currently armed for RX. */
+struct rtl960x_rx_buf {
+	struct page *page;
+	unsigned int offset;
+};
+
+static_assert((TCR_CONFIG & TCR_PADDING_DISABLE) != TCR_PADDING_DISABLE,
+	      "Disabling HW padding not supported");
+static_assert(NET_IP_ALIGN == 2);
+
+/* HW does IP alignment automatically, so put this logic to helpers. */
+static dma_addr_t rxbuf_to_dma_addr(struct rtl960x_rx_buf *rxbuf)
+{
+	return page_pool_get_dma_addr(rxbuf->page) + rxbuf->offset
+	       + NET_SKB_PAD;
+}
+/* Core might request specific headroom for device, and it will be stored
+ * in rtl960x_rx_buf. Not used now, but keep it for future.
+ */
+static unsigned int rxbuf_to_headroom(struct rtl960x_rx_buf *rxbuf)
+{
+	return NET_SKB_PAD + NET_IP_ALIGN;
+}
 
 struct rtl960x_gmac {
 	struct net_device *dev;
@@ -72,9 +85,7 @@ struct rtl960x_gmac {
 	struct rtl960x_rx_desc *rx_ring;	/* RX_RING_SIZE entries */
 	dma_addr_t rx_ring_dma;
 	struct page_pool *rx_pool;
-	// TODO make it an array of structs, not two arrays
-	struct page *rx_page[RX_RING_SIZE];
-	unsigned int rx_off[RX_RING_SIZE];
+	struct rtl960x_rx_buf rx_bufs[RX_RING_SIZE];
 	u32 rx_head;
 
 	/* TX ring */
@@ -153,15 +164,13 @@ static void rtl960x_gmac_free_rx(struct rtl960x_gmac *priv)
 {
 	int i;
 
-	/*
-	 * Direct puts are safe here: every caller runs with the HW stopped and
-	 * NAPI disabled, so this context is the pool's sole consumer.
-	 */
 	for (i = 0; i < RX_RING_SIZE; i++) {
-		if (!priv->rx_page[i])
+		struct rtl960x_rx_buf *rb = &priv->rx_bufs[i];
+
+		if (!rb->page)
 			continue;
-		page_pool_put_full_page(priv->rx_pool, priv->rx_page[i], true);
-		priv->rx_page[i] = NULL;
+		page_pool_put_full_page(priv->rx_pool, rb->page, true);
+		rb->page = NULL;
 	}
 }
 
@@ -169,27 +178,20 @@ static int rtl960x_gmac_init_rings(struct rtl960x_gmac *priv)
 {
 	int i;
 
-	/* One fragment must hold the buffer offset, the HW write window and
-	 * the skb header area built on top of it.
-	 */
-	BUILD_BUG_ON(RX_DATA_OFF + RX_BUF_SIZE +
+	BUILD_BUG_ON(NET_SKB_PAD + RX_BUF_SIZE +
 		     SKB_DATA_ALIGN(sizeof(struct skb_shared_info)) > RX_FRAG_SIZE);
 
-	BUILD_BUG_ON(!IS_ALIGNED(RX_DATA_OFF + RX_SHIFT + ETH_HLEN, 16));
-
-	/* Populate RX ring with page pool fragments; HW owns each filled descriptor. */
+	/* Populate RX ring with buffers; HW owns each filled descriptor. */
 	for (i = 0; i < RX_RING_SIZE; i++) {
 		struct rtl960x_rx_desc *d = &priv->rx_ring[i];
-		struct page *page;
-		unsigned int off;
+		struct rtl960x_rx_buf *rb = &priv->rx_bufs[i];
 
-		page = page_pool_dev_alloc_frag(priv->rx_pool, &off, RX_FRAG_SIZE);
-		if (!page)
+		rb->page = page_pool_dev_alloc_frag(priv->rx_pool, &rb->offset,
+						    RX_FRAG_SIZE);
+		if (!rb->page)
 			goto err_free_rx_bufs;
 
-		priv->rx_page[i] = page;
-		priv->rx_off[i] = off;
-		d->addr = page_pool_get_dma_addr(page) + off + RX_DATA_OFF;
+		d->addr = rxbuf_to_dma_addr(rb);
 		d->opts2 = 0;
 		d->opts3 = 0;
 		d->opts1 = DESC_OWN | FIELD_PREP(DESC_LEN_MASK, RX_BUF_SIZE);
@@ -306,9 +308,10 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 
 	while (done < budget) {
 		struct rtl960x_rx_desc *d = &priv->rx_ring[priv->rx_head];
+		struct rtl960x_rx_buf *rb = &priv->rx_bufs[priv->rx_head];
 		bool last = (priv->rx_head == RX_RING_SIZE - 1);
 		struct page *page, *new_page;
-		unsigned int off, new_off;
+		unsigned int offset, new_offset;
 		struct sk_buff *skb;
 		u32 opts1;
 		int len;
@@ -333,58 +336,46 @@ static int rtl960x_gmac_rx(struct rtl960x_gmac *priv, int budget)
 		if ((opts1 & (DESC_FS | DESC_LS)) != (DESC_FS | DESC_LS) ||
 		    len < ETH_ZLEN + ETH_FCS_LEN || len > RX_MAX_FRAME_LEN) {
 			dev->stats.rx_errors++;
-			goto rearm;
+			goto rearm_same;
 		}
 
 		len -= ETH_FCS_LEN;
 
-// TODO copy to new skb if packet is small
-		/*
-		 * Avoid complex error handling by allocating the replacement
-		 * fragment before consuming the received page: on any failure
-		 * below the slot keeps working with what it already holds.
-		 */
-		new_page = page_pool_dev_alloc_frag(priv->rx_pool, &new_off,
+		new_page = page_pool_dev_alloc_frag(priv->rx_pool, &new_offset,
 						    RX_FRAG_SIZE);
 		if (!new_page) {
 			dev->stats.rx_dropped++;
-			goto rearm;
+			goto rearm_same;
 		}
 
-		page = priv->rx_page[priv->rx_head];
-		off = priv->rx_off[priv->rx_head];
-		page_pool_dma_sync_for_cpu(priv->rx_pool, page, off,
+		page = rb->page;
+		offset = rb->offset;
+		page_pool_dma_sync_for_cpu(priv->rx_pool, page, offset,
 					   RX_FRAG_SIZE);
 
-		skb = napi_build_skb(page_address(page) + off, RX_FRAG_SIZE);
+		skb = napi_build_skb(page_address(page) + offset, RX_FRAG_SIZE);
 		if (unlikely(!skb)) {
-			/*
-			 * The page was just synced for the CPU, so it must not
-			 * go back to HW armed; the pool put syncs it for the
-			 * device instead. Keep the fresh fragment in the slot.
-			 */
-			page_pool_put_full_page(priv->rx_pool, page, true);
-			priv->rx_page[priv->rx_head] = new_page;
-			priv->rx_off[priv->rx_head] = new_off;
-			// TODO consider using helpers for page to addr and addr to page
-			d->addr = page_pool_get_dma_addr(new_page) + new_off + RX_DATA_OFF;
+			page_pool_recycle_direct(priv->rx_pool, page);
+			rb->page = new_page;
+			rb->offset = new_offset;
+			d->addr = rxbuf_to_dma_addr(rb);
 			dev->stats.rx_dropped++;
-			goto rearm;
+			goto rearm_same;
 		}
 
-		skb_reserve(skb, RX_HEADROOM);	/* data == HW write position */
+		skb_reserve(skb, rxbuf_to_headroom(rb));
 		skb_put(skb, len);
 		skb_mark_for_recycle(skb);
 		skb->protocol = eth_type_trans(skb, dev);
 		dev->stats.rx_packets++;
 		dev->stats.rx_bytes += len;
-		napi_gro_receive(&priv->napi, skb);	/* page owned by the stack */
+		napi_gro_receive(&priv->napi, skb);
 
-		priv->rx_page[priv->rx_head] = new_page;
-		priv->rx_off[priv->rx_head] = new_off;
-		d->addr = page_pool_get_dma_addr(new_page) + new_off + RX_DATA_OFF;
+		rb->page = new_page;
+		rb->offset = new_offset;
+		d->addr = rxbuf_to_dma_addr(rb);
 
-rearm:
+rearm_same:
 		dma_wmb();
 		d->opts1 = DESC_OWN | FIELD_PREP(DESC_LEN_MASK, RX_BUF_SIZE) |
 			   (last ? DESC_EOR : 0);
@@ -667,11 +658,6 @@ static void rtl960x_gmac_pool_destroy(void *arg)
 {
 	struct rtl960x_gmac *priv = arg;
 
-	/*
-	 * Registered before devm_register_netdev(), so devm LIFO unwinding runs
-	 * it after the device was unregistered (hence stopped and NAPI
-	 * disabled), which page_pool_destroy() requires of a NAPI-bound pool.
-	 */
 	page_pool_destroy(priv->rx_pool);
 	priv->rx_pool = NULL;
 }
@@ -762,7 +748,8 @@ static int rtl960x_gmac_probe(struct platform_device *pdev)
 
 	pp = (typeof(pp)) {
 		.order		= 0,
-		.pool_size	= RX_PPOOL_SIZE,
+		.pool_size	= DIV_ROUND_UP(RX_RING_SIZE,
+					       PAGE_SIZE / RX_FRAG_SIZE),
 		.nid		= dev_to_node(&pdev->dev),
 		.dev		= &pdev->dev,
 		.dma_dir	= DMA_FROM_DEVICE,
@@ -771,7 +758,6 @@ static int rtl960x_gmac_probe(struct platform_device *pdev)
 		.flags		= PP_FLAG_DMA_MAP | PP_FLAG_DMA_SYNC_DEV,
 	};
 
-	// TODO research netmem and consider using it
 	priv->rx_pool = page_pool_create(&pp);
 	if (IS_ERR(priv->rx_pool))
 		return dev_err_probe(&pdev->dev, PTR_ERR(priv->rx_pool),
