@@ -1,0 +1,74 @@
+Subject: [PATCH] rust: mips: share jump_label inline asm between C and Rust
+
+Factor the MIPS arch_static_branch / arch_static_branch_jump inline asm
+into ARCH_STATIC_BRANCH_ASM / ARCH_STATIC_BRANCH_JUMP_ASM macros so the
+Rust static-key code (rust/kernel/jump_label.rs, via the generated
+generated_arch_static_branch_asm.rs) can reuse the exact same instruction
+sequence and absolute __jump_table layout. Modelled on the openrisc and
+powerpc jump_label conversions (commit 13244c0a4013). The C expansion is
+byte-identical to before; the Rust expansion was verified with rustc
+1.99.1 to emit only R_MIPS_32 relocations in __jump_table.
+
+Also enable feature(asm_experimental_arch) for MIPS in the kernel crate:
+inline assembly is not yet stable in rustc on this architecture, and the
+static-key path is the first asm! consumer.
+
+Inert when CONFIG_RUST / CONFIG_JUMP_LABEL are off.
+---
+--- a/arch/mips/include/asm/jump_label.h
++++ b/arch/mips/include/asm/jump_label.h
+@@ -37,13 +37,17 @@
+ # define J_INSN "j"
+ #endif
+ 
++/* These macros are also expanded on the Rust side. */
++#define ARCH_STATIC_BRANCH_ASM(key, label)		\
++	"1:\t" B_INSN " 2f\n\t"				\
++	"2:\t.insn\n\t"					\
++	".pushsection __jump_table,  \"aw\"\n\t"	\
++	WORD_INSN " 1b, " label ", " key "\n\t"		\
++	".popsection\n\t"
++
+ static __always_inline bool arch_static_branch(struct static_key *key, bool branch)
+ {
+-	asm goto("1:\t" B_INSN " 2f\n\t"
+-		"2:\t.insn\n\t"
+-		".pushsection __jump_table,  \"aw\"\n\t"
+-		WORD_INSN " 1b, %l[l_yes], %0\n\t"
+-		".popsection\n\t"
++	asm goto(ARCH_STATIC_BRANCH_ASM("%0", "%l[l_yes]")
+ 		: :  "i" (&((char *)key)[branch]) : : l_yes);
+ 
+ 	return false;
+@@ -51,12 +55,15 @@
+ 	return true;
+ }
+ 
++#define ARCH_STATIC_BRANCH_JUMP_ASM(key, label)		\
++	"1:\t" J_INSN " " label "\n\t"			\
++	".pushsection __jump_table,  \"aw\"\n\t"	\
++	WORD_INSN " 1b, " label ", " key "\n\t"		\
++	".popsection\n\t"
++
+ static __always_inline bool arch_static_branch_jump(struct static_key *key, bool branch)
+ {
+-	asm goto("1:\t" J_INSN " %l[l_yes]\n\t"
+-		".pushsection __jump_table,  \"aw\"\n\t"
+-		WORD_INSN " 1b, %l[l_yes], %0\n\t"
+-		".popsection\n\t"
++	asm goto(ARCH_STATIC_BRANCH_JUMP_ASM("%0", "%l[l_yes]")
+ 		: :  "i" (&((char *)key)[branch]) : : l_yes);
+ 
+ 	return false;
+--- a/rust/kernel/lib.rs
++++ b/rust/kernel/lib.rs
+@@ -40,6 +40,9 @@
+ // To be determined.
+ #![feature(used_with_arg)]
+ //
++// Inline assembly is not yet stable in rustc on MIPS.
++#![cfg_attr(target_arch = "mips", feature(asm_experimental_arch))]
++//
+ // `feature(derive_coerce_pointee)` is expected to become stable. Before Rust
+ // 1.84.0, it did not exist, so enable the predecessor features.
+ #![cfg_attr(CONFIG_RUSTC_HAS_COERCE_POINTEE, feature(derive_coerce_pointee))]

@@ -1,0 +1,95 @@
+Subject: [PATCH] rust: mips: bindgen target and panicking 64-bit div intrinsics
+
+Set BINDGEN_TARGET_mips to the big-endian mips-linux-gnu triple. This is
+independent of scripts/Makefile.clang, which maps mips to mipsel for
+CC=clang; bindgen must parse headers for the actual (big-endian) target.
+
+Skip -mmcount-ra-address, a GCC-only MIPS flag that clang rejects, when
+feeding the kernel C flags to bindgen.
+
+asm/inst.h typedefs `mips_instruction` to unsigned int while
+uapi/asm/inst.h defines `union mips_instruction`. C keeps the typedef and
+the union tag in separate namespaces; Rust does not, so bindgen emitted
+two items named mips_instruction (E0428, plus E0117 orphan-rule errors on
+the alias). Under __BINDGEN__, the existing kernel guard macro for
+bindgen-only adjustments (see compiler_types.h), typedef the union to the
+same name instead: a legal C idiom that bindgen merges into a single
+union item, with the same size and alignment as the unsigned int. The C
+build is unaffected: __BINDGEN__ is only defined by the bindgen
+invocation in rust/Makefile.
+
+MIPS32 has no native 64-bit division. libcore may still reference
+__udivdi3/__umoddi3/__divdi3/__moddi3 for u64/i64 formatting, so redirect
+them (via objcopy on core.o) to panicking stubs, following the PowerPC32
+precedent (commit 73b741adb264 / c93c194e4ee7).
+
+All additions are inert when CONFIG_RUST is off.
+---
+--- a/rust/Makefile
++++ b/rust/Makefile
+@@ -298,13 +298,15 @@
+ 	-fno-inline-functions-called-once -fsanitize=bounds-strict \
+ 	-fstrict-flex-arrays=% -fmin-function-alignment=% \
+ 	-fzero-init-padding-bits=% -mno-fdpic \
+-	--param=% --param asan-% -fno-isolate-erroneous-paths-dereference
++	--param=% --param asan-% -fno-isolate-erroneous-paths-dereference \
++	-mmcount-ra-address
+ 
+ # Derived from `scripts/Makefile.clang`.
+ BINDGEN_TARGET_x86	:= x86_64-linux-gnu
+ BINDGEN_TARGET_arm64	:= aarch64-linux-gnu
+ BINDGEN_TARGET_arm	:= arm-linux-gnueabi
+ BINDGEN_TARGET_loongarch	:= loongarch64-linux-gnusf
++BINDGEN_TARGET_mips	:= mips-linux-gnu
+ BINDGEN_TARGET_um	:= $(BINDGEN_TARGET_$(SUBARCH))
+ BINDGEN_TARGET		:= $(BINDGEN_TARGET_$(SRCARCH))
+ 
+@@ -482,6 +484,12 @@
+ 		__ashrti3 \
+ 		__ashlti3 __lshrti3
+ endif
++ifdef CONFIG_MIPS
++	# MIPS32 has no native 64-bit division; libcore may reference these
++	# for u64/i64 formatting. Panic if they are ever called.
++	redirect-intrinsics += \
++		__udivdi3 __umoddi3 __divdi3 __moddi3
++endif
+ 
+ ifdef CONFIG_MODVERSIONS
+ cmd_gendwarfksyms = $(if $(skip_gendwarfksyms),, \
+--- a/rust/compiler_builtins.rs
++++ b/rust/compiler_builtins.rs
+@@ -97,5 +97,13 @@
+     __aeabi_uldivmod,
+ });
+ 
++#[cfg(target_arch = "mips")]
++define_panicking_intrinsics!("`u64` division/modulo should not be used", {
++    __udivdi3,
++    __umoddi3,
++    __divdi3,
++    __moddi3,
++});
++
+ // NOTE: if you are adding a new intrinsic here, you should also add it to
+ // `redirect-intrinsics` in `rust/Makefile`.
+--- a/arch/mips/include/asm/inst.h
++++ b/arch/mips/include/asm/inst.h
+@@ -71,7 +71,17 @@
+ #define I_FMA_FFMT_SFT	0
+ #define MIPSInst_FMA_FFMT(x) (MIPSInst(x) & 0x00000007)
+ 
++/* The unsigned int typedef shares its name with the union tag in
++ * uapi/asm/inst.h. C keeps them in separate namespaces, Rust does not,
++ * and bindgen would emit two items named mips_instruction. For bindgen,
++ * typedef the union to the same name instead (a legal C idiom that
++ * bindgen merges into the union); it has the same size and alignment.
++ */
++#ifdef __BINDGEN__
++typedef union mips_instruction mips_instruction;
++#else
+ typedef unsigned int mips_instruction;
++#endif
+ 
+ /* microMIPS instruction decode structure. Do NOT export!!! */
+ struct mm_decoded_insn {

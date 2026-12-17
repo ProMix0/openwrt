@@ -1,0 +1,67 @@
+Subject: [PATCH] rust: mips: kernel crate fixes for MIPS32
+
+Two build errors of the kernel crate on MIPS32:
+
+- debugfs/traits.rs imports AtomicI64/AtomicU64 unconditionally, but
+  MIPS32 has no 64-bit atomics and core does not provide these types
+  (E0432). Gate the imports and the corresponding Reader impls behind
+  cfg(target_has_atomic = "64"), the standard Rust idiom; arches with
+  64-bit atomics are unaffected.
+
+- MIPS provides strncpy_from_user() as a static inline in asm/uaccess.h,
+  which bindgen cannot emit (E0425 in uaccess.rs). Add a
+  rust_helper_strncpy_from_user() wrapper under CONFIG_MIPS, following
+  the existing copy_from_user/copy_to_user helpers in the same file.
+
+Inert when CONFIG_RUST is off.
+---
+--- a/rust/kernel/debugfs/traits.rs
++++ b/rust/kernel/debugfs/traits.rs
+@@ -9,9 +9,12 @@
+ use core::fmt::{self, Debug, Formatter};
+ use core::str::FromStr;
+ use core::sync::atomic::{
+-    AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicIsize, AtomicU16, AtomicU32, AtomicU64,
+-    AtomicU8, AtomicUsize, Ordering,
++    AtomicI16, AtomicI32, AtomicI8, AtomicIsize, AtomicU16, AtomicU32, AtomicU8, AtomicUsize,
++    Ordering,
+ };
++// MIPS32 has no 64-bit atomics, so core does not provide these types there.
++#[cfg(target_has_atomic = "64")]
++use core::sync::atomic::{AtomicI64, AtomicU64};
+ 
+ /// A trait for types that can be written into a string.
+ ///
+@@ -91,12 +94,16 @@
+ impl_reader_for_atomic!(
+     (AtomicI16, i16),
+     (AtomicI32, i32),
+-    (AtomicI64, i64),
+     (AtomicI8, i8),
+     (AtomicIsize, isize),
+     (AtomicU16, u16),
+     (AtomicU32, u32),
+-    (AtomicU64, u64),
+     (AtomicU8, u8),
+     (AtomicUsize, usize)
+ );
++
++#[cfg(target_has_atomic = "64")]
++impl_reader_for_atomic!(
++    (AtomicI64, i64),
++    (AtomicU64, u64)
++);
+--- a/rust/helpers/uaccess.c
++++ b/rust/helpers/uaccess.c
+@@ -13,3 +13,11 @@
+ {
+ 	return copy_to_user(to, from, n);
+ }
++
++#ifdef CONFIG_MIPS
++/* MIPS provides strncpy_from_user() as a static inline, invisible to bindgen. */
++long rust_helper_strncpy_from_user(char *to, const char __user *from, long len)
++{
++	return strncpy_from_user(to, from, len);
++}
++#endif

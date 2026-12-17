@@ -1,0 +1,41 @@
+Subject: [PATCH] rust: mips: use the WARN_ON() fallback for warn_flags
+
+MIPS does not define ARCH_WARN_ASM / ARCH_WARN_REACHABLE, so the
+generated_arch_warn_asm.rs / generated_arch_reachable_asm.rs files (plain
+CPP output of the .rs.S templates) would contain unexpanded macro tokens
+and cannot be include!'d from inline asm. Exclude CONFIG_MIPS from the
+asm warn_flags variants and add it to the WARN_ON(true) fallback, exactly
+as ARM and LOONGARCH already do. The generated files are still produced
+as kernel.o prerequisites but never included, matching those arches.
+
+Inert when CONFIG_RUST is off.
+---
+--- a/rust/kernel/bug.rs
++++ b/rust/kernel/bug.rs
+@@ -9,7 +9,7 @@
+ #[macro_export]
+ #[doc(hidden)]
+ #[cfg(not(testlib))]
+-#[cfg(all(CONFIG_BUG, not(CONFIG_UML), not(CONFIG_LOONGARCH), not(CONFIG_ARM)))]
++#[cfg(all(CONFIG_BUG, not(CONFIG_UML), not(CONFIG_LOONGARCH), not(CONFIG_ARM), not(CONFIG_MIPS)))]
+ #[cfg(CONFIG_DEBUG_BUGVERBOSE)]
+ macro_rules! warn_flags {
+     ($flags:expr) => {
+@@ -49,7 +49,7 @@
+ #[macro_export]
+ #[doc(hidden)]
+ #[cfg(not(testlib))]
+-#[cfg(all(CONFIG_BUG, not(CONFIG_UML), not(CONFIG_LOONGARCH), not(CONFIG_ARM)))]
++#[cfg(all(CONFIG_BUG, not(CONFIG_UML), not(CONFIG_LOONGARCH), not(CONFIG_ARM), not(CONFIG_MIPS)))]
+ #[cfg(not(CONFIG_DEBUG_BUGVERBOSE))]
+ macro_rules! warn_flags {
+     ($flags:expr) => {
+@@ -101,7 +101,7 @@
+ #[macro_export]
+ #[doc(hidden)]
+ #[cfg(not(testlib))]
+-#[cfg(all(CONFIG_BUG, any(CONFIG_LOONGARCH, CONFIG_ARM)))]
++#[cfg(all(CONFIG_BUG, any(CONFIG_LOONGARCH, CONFIG_ARM, CONFIG_MIPS)))]
+ macro_rules! warn_flags {
+     ($flags:expr) => {
+         if false {
