@@ -18,23 +18,33 @@ including:
   multicolor led class device
 
 Signed-off-by: Markus Probst <markus.probst@posteo.de>
+[ adjusted for v6.18: drop the per-subled `max_intensity` builder/getter
+  public API (v6.18 `struct mc_subled` has no such field, so the led API
+  here deviates from v29); the `KBox::pin_slice` closure matches the
+  v6.18 `pin-init` API; `CStr::as_char_ptr`; `build_assert!`; the
+  `blink_set` callback uses `*mut usize` delays (the generated bindings map
+  the C `unsigned long` to `usize` on every kernel ABI they support);
+  `dev_err!(parent, ...)` and
+  `parent.as_raw()` (v6.18 `device::Device` has no public `as_ref`);
+  bindings hunk rebased onto the `leds.h` include added by patch 900. ]
 [ adjusted `rust/bindings/bindings_helper.h` hunk context for v6.18: v6.18
   includes `ioport.h` where v7.4 had `iosys-map.h`. No content changes. ]
 ---
  rust/bindings/bindings_helper.h |   1 +
  rust/kernel/led.rs              |  35 ++-
- rust/kernel/led/multicolor.rs   | 478 ++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 513 insertions(+), 1 deletion(-)
+ rust/kernel/led/multicolor.rs  | 456 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 491 insertions(+), 1 deletion(-)
 
 diff --git a/rust/bindings/bindings_helper.h b/rust/bindings/bindings_helper.h
 index 3791af0aadc7..3dba24b364ad 100644
 --- a/rust/bindings/bindings_helper.h
 +++ b/rust/bindings/bindings_helper.h
-@@ -61,6 +61,7 @@
+@@ -61,7 +61,8 @@
  #include <linux/ioport.h>
  #include <linux/jiffies.h>
  #include <linux/jump_label.h>
 +#include <linux/led-class-multicolor.h>
+ #include <linux/leds.h>
  #include <linux/mdio.h>
  #include <linux/mm.h>
  #include <linux/miscdevice.h>
@@ -106,7 +116,7 @@ new file mode 100644
 index 000000000000..492a132579d6
 --- /dev/null
 +++ b/rust/kernel/led/multicolor.rs
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,456 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +//! Led mode for the `struct led_classdev_mc`.
@@ -115,7 +125,6 @@ index 000000000000..492a132579d6
 +
 +use core::{
 +    fmt::Debug,
-+    num::NonZero,
 +    ptr, //
 +};
 +
@@ -150,7 +159,6 @@ index 000000000000..492a132579d6
 +pub struct MultiColorSubLedBuilder {
 +    color: Color,
 +    initial_intensity: u32,
-+    max_intensity: Option<NonZero<u32>>,
 +    channel: u32,
 +}
 +
@@ -175,17 +183,6 @@ index 000000000000..492a132579d6
 +    pub fn channel(&self) -> u32 {
 +        // SAFETY: `self.0.get()` is guaranteed to be a valid pointer to `mc_subled`.
 +        unsafe { (*self.0.get()).channel }
-+    }
-+
-+    /// Max intensity of the sub led.
-+    ///
-+    /// A result of `None` means, equal to [`LedOps::MAX_BRIGHTNESS`].
-+    #[inline]
-+    pub fn max_intensity(&self) -> Option<NonZero<u32>> {
-+        // SAFETY: `self.0.get()` is guaranteed to be a valid pointer to `mc_subled`.
-+        let max_intensity = unsafe { (*self.0.get()).max_intensity };
-+
-+        NonZero::new(max_intensity)
 +    }
 +
 +    /// The intensity of the sub led.
@@ -218,7 +215,6 @@ index 000000000000..492a132579d6
 +        Self {
 +            color,
 +            initial_intensity: 0,
-+            max_intensity: None,
 +            channel: 0,
 +        }
 +    }
@@ -237,13 +233,6 @@ index 000000000000..492a132579d6
 +        self
 +    }
 +
-+    /// Set the maximum supported intensity of the subled.
-+    #[inline]
-+    pub const fn max_intensity(mut self, max_intensity: NonZero<u32>) -> Self {
-+        self.max_intensity = Some(max_intensity);
-+        self
-+    }
-+
 +    /// Build the sub led descriptor.
 +    #[inline]
 +    pub const fn build(self) -> MultiColorSubLed {
@@ -252,11 +241,6 @@ index 000000000000..492a132579d6
 +            channel: self.channel,
 +            color_index: self.color as u32,
 +            intensity: self.initial_intensity,
-+            max_intensity: if let Some(max_intensity) = self.max_intensity {
-+                max_intensity.get()
-+            } else {
-+                0
-+            },
 +        }))
 +    }
 +}
@@ -272,7 +256,6 @@ index 000000000000..492a132579d6
 +            color_index: self.color() as u32,
 +            brightness: self.brightness(),
 +            intensity: self.intensity(),
-+            max_intensity: self.max_intensity().map(NonZero::get).unwrap_or_default(),
 +            channel: self.channel(),
 +        }))
 +    }
@@ -284,7 +267,6 @@ index 000000000000..492a132579d6
 +            .field("color", &self.color())
 +            .field("brightness", &self.brightness())
 +            .field("intensity", &self.intensity())
-+            .field("max_intensity", &self.max_intensity())
 +            .field("channel", &self.channel())
 +            .finish()
 +    }
@@ -310,7 +292,7 @@ index 000000000000..492a132579d6
 +        ops: impl PinInit<T, Error> + 'init,
 +        subleds: &'init [MultiColorSubLed],
 +    ) -> impl PinInit<MultiColorDevice<'bound, T>, Error> + 'init {
-+        const_assert!(T::MAX_BRIGHTNESS <= i32::MAX.unsigned_abs() || !T::HAS_BRIGHTNESS_GET);
++        build_assert!(T::MAX_BRIGHTNESS <= i32::MAX.unsigned_abs() || !T::HAS_BRIGHTNESS_GET);
 +
 +        try_pin_init!(MultiColorDevice {
 +            ops <- ops,
@@ -319,13 +301,13 @@ index 000000000000..492a132579d6
 +                for subled in subleds {
 +                    let color = subled.color() as usize;
 +                    if colors[color] {
-+                        dev_err!(parent.as_ref(), "duplicate color in multicolor led\n");
++                        dev_err!(parent, "duplicate color in multicolor led\n");
 +                        return Err(EINVAL);
 +                    }
 +                    colors[color] = true;
 +                }
-+                let subleds_box = KBox::pin_slice::<_, _, Error, Error>(
-+                    |index| Ok(subleds[index].clone()),
++                let subleds_box = KBox::pin_slice(
++                    |index| Ok::<_, Error>(subleds[index].clone()),
 +                    subleds.len(),
 +                    GFP_KERNEL,
 +                )?;
@@ -353,7 +335,7 @@ index 000000000000..492a132579d6
 +                            max_brightness: T::MAX_BRIGHTNESS,
 +                            brightness: self.initial_brightness,
 +                            color: self.color as u32,
-+                            name: self.name.map_or(core::ptr::null(), CStrExt::as_char_ptr),
++                            name: self.name.map_or(core::ptr::null(), CStr::as_char_ptr),
 +                            ..bindings::led_classdev::default()
 +                        },
 +                        num_colors: u32::try_from(subleds_box_raw.len())?,
@@ -371,17 +353,17 @@ index 000000000000..492a132579d6
 +                    default_label: core::ptr::null(),
 +                    devicename: self
 +                        .devicename
-+                        .map_or(core::ptr::null(), CStrExt::as_char_ptr),
++                        .map_or(core::ptr::null(), CStr::as_char_ptr),
 +                    devname_mandatory: self.devname_mandatory,
 +                };
 +
 +                // SAFETY:
-+                // - `parent.as_ref().as_raw()` is guaranteed to be a pointer to a valid
++                // - `parent.as_raw()` is guaranteed to be a pointer to a valid
 +                //    `device`.
 +                // - `ptr` is guaranteed to be a pointer to an initialized `led_classdev_mc`.
 +                to_result(unsafe {
 +                    bindings::led_classdev_multicolor_register_ext(
-+                        parent.as_ref().as_raw(),
++                        parent.as_raw(),
 +                        ptr,
 +                        if self.name.is_none() {
 +                            &raw mut init_data
@@ -537,14 +519,20 @@ index 000000000000..492a132579d6
 +            // `led_classdev` embedded within a `led::MultiColorDevice`.
 +            let classdev = unsafe { MultiColorDevice::<T>::from_raw(led_cdev) };
 +
-+            classdev.blink_set(
-+                // SAFETY: The function's contract guarantees that `delay_on` points to a `usize`
-+                // and is exclusive for the period of this function.
-+                unsafe { &mut *delay_on },
-+                // SAFETY: The function's contract guarantees that `delay_off` points to a `usize`
-+                // and is exclusive for the period of this function.
-+                unsafe { &mut *delay_off },
-+            )?;
++            // The generated bindings expose the C `unsigned long` delays as `usize`.
++            let mut on = unsafe { *delay_on };
++            let mut off = unsafe { *delay_off };
++
++            classdev.blink_set(&mut on, &mut off)?;
++
++            // Only report the (possibly adjusted) delays back after the hardware accepted
++            // them; on `Err` the led core falls back to software blinking untouched.
++            // SAFETY: The function's contract guarantees that `delay_on` and `delay_off`
++            // point to `usize` values and are exclusive for the period of this function.
++            unsafe {
++                *delay_on = on;
++                *delay_off = off;
++            }
 +            Ok(0)
 +        })
 +    }

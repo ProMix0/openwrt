@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: openwrt-dev <openwrt-dev@localhost>
+Subject: [PATCH] realtek: leds: wire up the RTL9607C Rust LED driver
+
+Build-only wiring for the RTL9607C led driver shipped via
+`files-6.18/drivers/leds/leds_rtl9607c.rs`: a Kconfig entry and the
+Makefile rule so the Rust led class bindings (patches 900-903) get
+exercised by a real in-tree user. The wiring is inert by default; it
+takes effect only where the worktree `.config` sets `CONFIG_KERNEL_RUST=y`
+and `CONFIG_KERNEL_LEDS_RTL9607C=y`. The driver binds only to the
+`realtek,rtl9607c-leds` compatible, so it stays quiet on boards
+without such a node.
+
+Not upstreamable as-is: the hardware access is still a skeleton of
+`TODO(hw)` printk stubs standing in for the RTL9607C LED engine, kept
+until the real controller code replaces them.
+---
+ drivers/leds/Kconfig  | 11 +++++++++++
+ drivers/leds/Makefile |  1 +
+ 2 files changed, 12 insertions(+)
+
+diff --git a/drivers/leds/Kconfig b/drivers/leds/Kconfig
+--- a/drivers/leds/Kconfig
++++ b/drivers/leds/Kconfig
+@@ -1030,6 +1030,17 @@
+ 	  This option enables support for the Power Button LED of
+ 	  Acer Iconia Tab A500.
+ 
++config LEDS_RTL9607C
++	tristate "Realtek RTL9607C Rust LED driver"
++	depends on LEDS_CLASS
++	depends on RUST
++	help
++	  Build the Rust LED driver for the Realtek RTL9607C SoC, a demo
++	  of the Rust led class abstractions with hardware-accelerated
++	  blinking. Its hardware access is stubbed (TODO(hw)) and it only
++	  binds to platform devices with the "realtek,rtl9607c-leds"
++	  compatible. This worktree selects it built-in.
++
+ source "drivers/leds/blink/Kconfig"
+ 
+ comment "Flash and Torch LED drivers"
+diff --git a/drivers/leds/Makefile b/drivers/leds/Makefile
+--- a/drivers/leds/Makefile
++++ b/drivers/leds/Makefile
+@@ -85,6 +85,7 @@
+ obj-$(CONFIG_LEDS_QNAP_MCU)		+= leds-qnap-mcu.o
+ obj-$(CONFIG_LEDS_REGULATOR)		+= leds-regulator.o
+ obj-$(CONFIG_LEDS_RTL8231)		+= leds-rtl8231.o
++obj-$(CONFIG_LEDS_RTL9607C)		+= leds_rtl9607c.o
+ obj-$(CONFIG_LEDS_SC27XX_BLTC)		+= leds-sc27xx-bltc.o
+ obj-$(CONFIG_LEDS_ST1202)		+= leds-st1202.o
+ obj-$(CONFIG_LEDS_SUN50I_A100)		+= leds-sun50i-a100.o
+-- 
+2.56.1

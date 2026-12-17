@@ -14,19 +14,40 @@ Implement the core abstractions needed for led class devices, including:
 
 Signed-off-by: Markus Probst <markus.probst@posteo.de>
 [ adjusted `rust/kernel/lib.rs` hunk context for v6.18: the module list still
-  has `miscdevice` where v7.4 had `mem`. No content changes. ]
+  has `miscdevice` where v7.4 had `mem`.
+  Further v6.18 adaptations: drop `zerocopy`-based `TryFrom<u32> for Color`
+  (crate not available in v6.18) in favor of an explicit match -- the only
+  public-API deviation from v29 here is its `Error = u32`; `str::CStrExt` ->
+  inherent `CStr::as_char_ptr`; `const_assert!` -> `build_assert!`; the
+  `blink_set` C callback takes `*mut usize` delays (the generated bindings
+  map the C `unsigned long` blink delays to `usize` on every kernel ABI the
+  bindings support, this MIPS32 one included);
+  add `#include <linux/leds.h>` to `rust/bindings/bindings_helper.h`. ]
 ---
- rust/kernel/led.rs        | 259 ++++++++++++++++++++++++++++++++++++++++++++++
- rust/kernel/led/normal.rs | 222 +++++++++++++++++++++++++++++++++++++++
+ rust/bindings/bindings_helper.h |   1 +
+ rust/kernel/led.rs             | 272 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ rust/kernel/led/normal.rs      | 228 ++++++++++++++++++++++++++++++++++++++++++++++++++
  rust/kernel/lib.rs        |   2 +
- 3 files changed, 483 insertions(+)
+ 4 files changed, 503 insertions(+)
+
+diff --git a/rust/bindings/bindings_helper.h b/rust/bindings/bindings_helper.h
+--- a/rust/bindings/bindings_helper.h
++++ b/rust/bindings/bindings_helper.h
+@@ -61,6 +61,7 @@
+ #include <linux/ioport.h>
+ #include <linux/jiffies.h>
+ #include <linux/jump_label.h>
++#include <linux/leds.h>
+ #include <linux/mdio.h>
+ #include <linux/mm.h>
+ #include <linux/miscdevice.h>
 
 diff --git a/rust/kernel/led.rs b/rust/kernel/led.rs
 new file mode 100644
 index 000000000000..e21b81e863cb
 --- /dev/null
 +++ b/rust/kernel/led.rs
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,272 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +//! Abstractions for the leds driver model.
@@ -37,9 +58,6 @@ index 000000000000..e21b81e863cb
 +    marker::PhantomData,
 +    ptr::NonNull, //
 +};
-+
-+use zerocopy::try_transmute;
-+use zerocopy_derive::TryFromBytes;
 +
 +use crate::{
 +    container_of,
@@ -55,7 +73,6 @@ index 000000000000..e21b81e863cb
 +    },
 +    macros::vtable,
 +    prelude::*,
-+    str::CStrExt,
 +    sync::aref::ARef,
 +    types::Opaque, //
 +};
@@ -237,7 +254,7 @@ index 000000000000..e21b81e863cb
 +}
 +
 +/// Led colors.
-+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, TryFromBytes)]
++#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 +#[repr(u32)]
 +#[non_exhaustive]
 +#[expect(
@@ -276,10 +293,27 @@ index 000000000000..e21b81e863cb
 +}
 +
 +impl TryFrom<u32> for Color {
-+    type Error = zerocopy::ValidityError<u32, Color>;
++    type Error = u32;
 +
 +    fn try_from(value: u32) -> core::result::Result<Self, Self::Error> {
-+        try_transmute!(value)
++        match value {
++            bindings::LED_COLOR_ID_WHITE => Ok(Color::White),
++            bindings::LED_COLOR_ID_RED => Ok(Color::Red),
++            bindings::LED_COLOR_ID_GREEN => Ok(Color::Green),
++            bindings::LED_COLOR_ID_BLUE => Ok(Color::Blue),
++            bindings::LED_COLOR_ID_AMBER => Ok(Color::Amber),
++            bindings::LED_COLOR_ID_VIOLET => Ok(Color::Violet),
++            bindings::LED_COLOR_ID_YELLOW => Ok(Color::Yellow),
++            bindings::LED_COLOR_ID_IR => Ok(Color::Ir),
++            bindings::LED_COLOR_ID_MULTI => Ok(Color::Multi),
++            bindings::LED_COLOR_ID_RGB => Ok(Color::Rgb),
++            bindings::LED_COLOR_ID_PURPLE => Ok(Color::Purple),
++            bindings::LED_COLOR_ID_ORANGE => Ok(Color::Orange),
++            bindings::LED_COLOR_ID_PINK => Ok(Color::Pink),
++            bindings::LED_COLOR_ID_CYAN => Ok(Color::Cyan),
++            bindings::LED_COLOR_ID_LIME => Ok(Color::Lime),
++            _ => Err(value),
++        }
 +    }
 +}
 +
@@ -291,7 +325,7 @@ new file mode 100644
 index 000000000000..a22c29cfd262
 --- /dev/null
 +++ b/rust/kernel/led/normal.rs
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,228 @@
 +// SPDX-License-Identifier: GPL-2.0
 +
 +//! Led mode for the `struct led_classdev`.
@@ -321,7 +355,7 @@ index 000000000000..a22c29cfd262
 +        parent: &'bound device::Device<Bound>,
 +        ops: impl PinInit<T, Error> + 'init,
 +    ) -> impl PinInit<Device<'bound, T>, Error> + 'init {
-+        const_assert!(T::MAX_BRIGHTNESS <= i32::MAX.unsigned_abs() || !T::HAS_BRIGHTNESS_GET);
++        build_assert!(T::MAX_BRIGHTNESS <= i32::MAX.unsigned_abs() || !T::HAS_BRIGHTNESS_GET);
 +
 +        try_pin_init!(Device {
 +            ops <- ops,
@@ -341,7 +375,7 @@ index 000000000000..a22c29cfd262
 +                        max_brightness: T::MAX_BRIGHTNESS,
 +                        brightness: self.initial_brightness,
 +                        color: self.color as u32,
-+                        name: self.name.map_or(core::ptr::null(), CStrExt::as_char_ptr),
++                        name: self.name.map_or(core::ptr::null(), CStr::as_char_ptr),
 +                        ..bindings::led_classdev::default()
 +                    })
 +                };
@@ -354,7 +388,7 @@ index 000000000000..a22c29cfd262
 +                    default_label: core::ptr::null(),
 +                    devicename: self
 +                        .devicename
-+                        .map_or(core::ptr::null(), CStrExt::as_char_ptr),
++                        .map_or(core::ptr::null(), CStr::as_char_ptr),
 +                    devname_mandatory: self.devname_mandatory,
 +                };
 +
@@ -482,14 +516,20 @@ index 000000000000..a22c29cfd262
 +            // `led_classdev` embedded within a `led::Device`.
 +            let classdev = unsafe { Device::<T>::from_raw(led_cdev) };
 +
-+            classdev.blink_set(
-+                // SAFETY: The function's contract guarantees that `delay_on` points to a `usize`
-+                // and is exclusive for the period of this function.
-+                unsafe { &mut *delay_on },
-+                // SAFETY: The function's contract guarantees that `delay_off` points to a `usize`
-+                // and is exclusive for the period of this function.
-+                unsafe { &mut *delay_off },
-+            )?;
++            // The generated bindings expose the C `unsigned long` delays as `usize`.
++            let mut on = unsafe { *delay_on };
++            let mut off = unsafe { *delay_off };
++
++            classdev.blink_set(&mut on, &mut off)?;
++
++            // Only report the (possibly adjusted) delays back after the hardware accepted
++            // them; on `Err` the led core falls back to software blinking untouched.
++            // SAFETY: The function's contract guarantees that `delay_on` and `delay_off`
++            // point to `usize` values and are exclusive for the period of this function.
++            unsafe {
++                *delay_on = on;
++                *delay_off = off;
++            }
 +            Ok(0)
 +        })
 +    }
