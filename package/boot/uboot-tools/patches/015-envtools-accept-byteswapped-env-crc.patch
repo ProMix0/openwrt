@@ -1,0 +1,80 @@
+--- a/tools/env/fw_env.c
++++ b/tools/env/fw_env.c
+@@ -116,6 +116,7 @@
+ 	char *data;
+ 	enum flag_scheme flag_scheme;
+ 	int dirty;
++	int crc_swapped;	/* stored CRC is byteswapped */
+ };
+ 
+ static struct environment environment = {
+@@ -508,6 +509,25 @@
+ 	return rc;
+ }
+ 
++/*
++ * Some toolchains store the CRC in the env partition header byteswapped
++ * relative to the native byte order.  Accept both orders so images from
++ * either toolchain read correctly, and report which one matched so
++ * writes keep the same order.
++ */
++static int env_crc_matches(uint32_t calc, uint32_t stored, int *swapped)
++{
++	if (calc == stored) {
++		*swapped = 0;
++		return 1;
++	}
++	if (calc == __swab32(stored)) {
++		*swapped = 1;
++		return 1;
++	}
++	return 0;
++}
++
+ int fw_env_flush(struct env_opts *opts)
+ {
+ 	if (!opts)
+@@ -517,9 +537,11 @@
+ 		return 0;
+ 
+ 	/*
+-	 * Update CRC
++	 * Update CRC, keeping the byte order the environment image uses
+ 	 */
+-	*environment.crc = crc32(0, (uint8_t *) environment.data, ENV_SIZE);
++	*environment.crc = environment.crc_swapped ?
++		__swab32(crc32(0, (uint8_t *)environment.data, ENV_SIZE)) :
++		crc32(0, (uint8_t *)environment.data, ENV_SIZE);
+ 
+ 	/* write environment back to flash */
+ 	if (flash_io(O_RDWR, environment.image, CUR_ENVSIZE)) {
+@@ -1436,7 +1458,8 @@
+ 		struct env_image_single *single = buf0;
+ 
+ 		crc0 = crc32(0, (uint8_t *)single->data, ENV_SIZE);
+-		crc0_ok = (crc0 == single->crc);
++		crc0_ok = env_crc_matches(crc0, single->crc,
++					  &environment.crc_swapped);
+ 		if (!crc0_ok) {
+ 			fprintf(stderr,
+ 				"Warning: Bad CRC, using default environment\n");
+@@ -1454,7 +1477,8 @@
+ 		struct env_image_redundant *redundant1;
+ 
+ 		crc0 = crc32(0, (uint8_t *)redundant0->data, ENV_SIZE);
+-		crc0_ok = (crc0 == redundant0->crc);
++		crc0_ok = env_crc_matches(crc0, redundant0->crc,
++					  &environment.crc_swapped);
+ 
+ 		flag0 = redundant0->flags;
+ 
+@@ -1499,7 +1523,8 @@
+ 
+ 		crc1 = crc32(0, (uint8_t *)redundant1->data, ENV_SIZE);
+ 
+-		crc1_ok = (crc1 == redundant1->crc);
++		crc1_ok = env_crc_matches(crc1, redundant1->crc,
++					  &environment.crc_swapped);
+ 		flag1 = redundant1->flags;
+ 
+ 		if (memcmp(redundant0->data, redundant1->data, ENV_SIZE) ||
