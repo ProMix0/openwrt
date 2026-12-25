@@ -303,8 +303,8 @@
 	xhci: usb@18060000 {
 		compatible = "generic-xhci";
 		reg = <0x18060000 0xf000>;
-		phys = <&xhci_usb2_phy>, <&usb3_phy>;
-		phy-names = "xhci-usb2-phy", "usb3-phy";
+		phys = <&xhci_usb2_phy>/*, <&usb3_phy>*/;
+		phy-names = "xhci-usb2-phy" /* , "usb3-phy" */;
 		interrupt-parent = <&gic>;
 		interrupts = <GIC_SHARED 52 IRQ_TYPE_LEVEL_HIGH>;
 		resets = <&ip_en_rst1 30>, <&ip_en_rst 4>, <&ip_en_rst 5>;

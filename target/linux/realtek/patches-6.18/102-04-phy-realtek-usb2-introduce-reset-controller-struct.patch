@@ -63,7 +63,7 @@ Signed-off-by: Rustam Adilov <adilov@disroot.org>
  
  	rtk_phy->num_phy = phy_cfg->num_phy;
  
-+	rtk_phy->phy_rst = devm_reset_control_array_get_optional_exclusive(dev);
++	rtk_phy->phy_rst = devm_reset_control_array_get_optional_shared(dev);
 +	if (IS_ERR(rtk_phy->phy_rst))
 +		return dev_err_probe(dev, PTR_ERR(rtk_phy->phy_rst),
 +				     "usb2 phy reset is not working\n");

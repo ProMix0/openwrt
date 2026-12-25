@@ -54,12 +54,12 @@ Signed-off-by: Rustam Adilov <adilov@disroot.org>
  
 +static u32 rtk_usb2phy_read_be(void __iomem *reg)
 +{
-+	return ioread32be(reg);
++	return readl(reg);
 +}
 +
 +static void rtk_usb2phy_write_be(u32 val, void __iomem *reg)
 +{
-+	iowrite32be(val, reg);
++	writel(val, reg);
 +}
 +
  /* mapping 0xE0 to 0 ... 0xE7 to 7, 0xF0 to 8 ,,, 0xF7 to 15 */
