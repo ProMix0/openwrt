@@ -205,9 +205,9 @@
 
 	phy6: ethernet-phy@6 {
 		reg = <6>;
-		// Needed to... identification while in reset?..
-		// TODO why it's needed?
+		// TODO Needed to... identification while in reset?..
 		// TODO PHY is up and 2.5G right after probe
+		// TODO c45?
 		compatible = "ethernet-phy-id001c.c849", "ethernet-phy-ieee802.3-c22";
 
 		reset-gpios = <&gpio1 28 GPIO_ACTIVE_LOW>;

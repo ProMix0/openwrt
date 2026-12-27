@@ -86,11 +86,6 @@
 		#size-cells = <1>;
 		ranges = <0x0 0x18000000 0x20000>;
 
-		ip_ctrl: syscon@0 {
-			compatible = "syscon";
-			reg = <0x0 0x604>;
-		};
-
 		soc_init_rst: reset-controller@44 {
 			compatible = "snps,dw-low-reset";
 			#reset-cells = <1>;
@@ -353,14 +348,14 @@
 			status = "disabled";
 		};
 
-		mdio_ctrl: mdio-controller {
+		mdio_ctrl: int-mdio-controller {
 			compatible = "realtek,rtl9607-int-mdio";
 			#address-cells = <1>;
 			#size-cells = <0>;
 		};
 
 
-		mdio_ext_ctrl: mdio-controller@1 {
+		mdio_ext_ctrl: ext-mdio-controller {
 			compatible = "realtek,rtl9607c-ext-mdio";
 			#address-cells = <1>;
 			#size-cells = <0>;
@@ -404,7 +399,6 @@
 			#size-cells = <0>;
 
 			mdio-parent-bus = <&mdio_serdes>;
-			realtek,ipctrl-syscon = <&ip_ctrl>;
 
 			serdes0: serdes@0 {
 				reg = <0>;

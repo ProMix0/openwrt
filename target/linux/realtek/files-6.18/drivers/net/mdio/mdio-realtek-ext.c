@@ -305,7 +305,9 @@ static int rtmdio_probe_bus(struct device *dev, struct rtmdio_ctrl *ctrl, struct
 	bus->write_c45 = rtmdio_write_c45;
 	snprintf(bus->id, MII_BUS_ID_SIZE, "realtek-mdio-ext-%d", bus_id);
 
-	rtmdio_960x_init(bus);
+	ret = rtmdio_960x_init(bus);
+	if (ret)
+		return ret;
 
 	ret = devm_of_mdiobus_register(dev, bus, to_of_node(fw_bus));
 	if (ret) {
@@ -337,7 +339,7 @@ static int rtmdio_probe(struct platform_device *pdev)
 	platform_set_drvdata(pdev, ctrl);
 	ctrl->cfg = (const struct rtmdio_config *)device_get_match_data(dev);
 	ctrl->map = syscon_node_to_regmap(pdev->dev.of_node->parent);
-	if (IS_ERR_OR_NULL(ctrl->map))
+	if (IS_ERR(ctrl->map))
 		return dev_err_probe(dev, PTR_ERR(ctrl->map), "Can't get parent regmap\n");
 
 	device_for_each_child_node_scoped(dev, child) {

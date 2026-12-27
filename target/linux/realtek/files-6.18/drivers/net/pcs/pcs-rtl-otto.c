@@ -193,6 +193,9 @@
 
 #define RTPCS_960X_WSDS_DIG_01			0x01
 #define  RTPCS_960X_CFG_SDS_MDX_REQ		BIT(15)
+#define  RTPCS_960X_CFG_SDS_MDX_WRITE		BIT(14)
+#define  RTPCS_960X_CFG_SDS_MDX_PHYAD		GENMASK(12, 8)
+#define  RTPCS_960X_CFG_SDS_MDX_REGAD		GENMASK(4, 0)
 #define RTPCS_960X_WSDS_DIG_02			0x02
 
 /* Paged SerDes registers */
@@ -671,6 +674,12 @@ struct rtpcs_sds_ops {
 	int (*power_off)(struct rtpcs_serdes *sds);
 };
 
+struct rtpcs_960x_sds_ana {
+	u8 phy;
+	u8 reg;
+	u16 data;
+};
+
 struct rtpcs_serdes {
 	struct rtpcs_ctrl *ctrl;
 	struct fwnode_handle *fwnode;
@@ -698,6 +707,8 @@ struct rtpcs_serdes {
 	u8 rxmon_down;
 	u64 rxmon_recovery_after;
 	struct reset_control *ip_resets;
+	const struct rtpcs_960x_sds_ana *ana_cal;
+	unsigned int cal_len;
 };
 
 struct rtpcs_ctrl {
@@ -4827,41 +4838,20 @@ static int rtpcs_931x_init(struct rtpcs_ctrl *ctrl)
 
 /* RTL960X */
 
-struct rtpcs_960x_sds_ana {
-	u16 cmd;
-	u16 data;
-};
-
-// TODO sds0 revB sgmii calibration
-static const struct rtpcs_960x_sds_ana rtpcs_960x_sgmii_ana[] = {
-	{ 0x01, 0xac68 },
-	{ 0x03, 0x276d },
-	{ 0x04, 0x5000 },
-	{ 0x05, 0x6313 },
-	{ 0x06, 0x001c },
-	{ 0x09, 0x521c },
-	{ 0x0a, 0xb628 },
-	{ 0x0d, 0xe714 },
-	{ 0x100, 0x50a2 },
-	{ 0x101, 0x886a },
-	{ 0x102, 0x0053 },
-	{ 0x103, 0x2b66 },
-	{ 0x104, 0x450c },
-	{ 0x109, 0xf0f2 },
-	{ 0x10b, 0x80a1 },
-};
-
-static int rtpcs_960x_sds_ana_write(struct rtpcs_serdes *sds, u16 cmd, u16 data)
+static int rtpcs_960x_sds_ana_write_one(struct rtpcs_serdes *sds,
+					const struct rtpcs_960x_sds_ana *cal)
 {
-	const unsigned int write_and_execute = 0xc000;
 	unsigned long timeout;
 	int ret, val;
 
-	ret = rtpcs_sds_write(sds, PAGE_WSDS_DIG, RTPCS_960X_WSDS_DIG_02, data);
+	ret = rtpcs_sds_write(sds, PAGE_WSDS_DIG, RTPCS_960X_WSDS_DIG_02, cal->data);
 	if (ret)
 		return ret;
 
-	ret = rtpcs_sds_write(sds, PAGE_WSDS_DIG, RTPCS_960X_WSDS_DIG_01, cmd | write_and_execute);
+	ret = rtpcs_sds_write(sds, PAGE_WSDS_DIG, RTPCS_960X_WSDS_DIG_01,
+			      RTPCS_960X_CFG_SDS_MDX_REQ | RTPCS_960X_CFG_SDS_MDX_WRITE
+			      | FIELD_PREP(RTPCS_960X_CFG_SDS_MDX_PHYAD, cal->phy)
+			      | FIELD_PREP(RTPCS_960X_CFG_SDS_MDX_REGAD, cal->reg));
 	if (ret)
 		return ret;
 
@@ -4875,8 +4865,7 @@ static int rtpcs_960x_sds_ana_write(struct rtpcs_serdes *sds, u16 cmd, u16 data)
 		msleep(RTPCS_960X_ANA_POLL_MS);
 	} while (time_before(jiffies, timeout));
 
-	dev_err(sds->ctrl->dev, "SerDes %u: ANA write cmd 0x%04x timed out\n",
-		sds->id, cmd);
+	dev_err(sds->ctrl->dev, "SerDes %u: ANA write timed out\n", sds->id);
 
 	return -ETIMEDOUT;
 }
@@ -4885,14 +4874,14 @@ static int rtpcs_960x_sds_deactivate(struct rtpcs_serdes *sds)
 {
 	struct rtpcs_ctrl *ctrl = sds->ctrl;
 	int ret;
-	printk("%s:%d call\n", __func__, __LINE__);
 
 	/* Stop the SerDes clock before reprogramming */
 	ret = regmap_set_bits(ctrl->map, RTPCS_960X_UTP_FIBER_AUTODET_REG(sds->id),
 			      RTPCS_960X_SDS_CMD_STOP_GLI_CLK);
 	if (ret)
 		return ret;
-	mdelay(100);
+
+	msleep(100);
 
 	/* Release the analog SerDes MDIO reset */
 	return regmap_set_bits(ctrl->map, RTPCS_960X_WSDS_ANA_00,
@@ -4904,8 +4893,7 @@ static int rtpcs_960x_sds_config_hw_mode(struct rtpcs_serdes *sds,
 					 enum rtpcs_sds_mode hw_mode)
 {
 	struct rtpcs_ctrl *ctrl = sds->ctrl;
-	int ret;
-	printk("%s:%d call\n", __func__, __LINE__);
+	int ret, i;
 
 	if (hw_mode == RTPCS_SDS_MODE_OFF)
 		return 0;
@@ -4918,11 +4906,15 @@ static int rtpcs_960x_sds_config_hw_mode(struct rtpcs_serdes *sds,
 	if (ret)
 		return ret;
 
+// TODO duplicated set_mac_mode? (same in rtpcs_960x_sds_set_mode())
+	printk("%s:%d SGMII!!!\n", __func__, __LINE__);
+//	dump_stack();
 	ret = rtpcs_sds_set_mac_mode(sds, RTPCS_SDS_MODE_SGMII);
 	if (ret)
 		return ret;
 
 	/* CPU_PLL_CTRL_DUMMY: PLL/4 APHY speed for the SerDes port, SGMII */
+	// TODO extract to clock driver
 	ret = regmap_update_bits(ctrl->map, RTPCS_960X_CPU_PLL_CTRL_DUMMY,
 				 RTPCS_960X_SPDSEL_SGMII_USB3_MASK, 0);
 	if (ret)
@@ -4933,10 +4925,8 @@ static int rtpcs_960x_sds_config_hw_mode(struct rtpcs_serdes *sds,
 	if (ret)
 		return ret;
 
-	/* Analog SerDes tuning */
-	for (int i = 0; i < ARRAY_SIZE(rtpcs_960x_sgmii_ana); i++) {
-		ret = rtpcs_960x_sds_ana_write(sds, rtpcs_960x_sgmii_ana[i].cmd,
-					       rtpcs_960x_sgmii_ana[i].data);
+	for (i = 0; i < sds->cal_len; i++) {
+		ret = rtpcs_960x_sds_ana_write_one(sds, &sds->ana_cal[i]);
 		if (ret)
 			return ret;
 	}
@@ -4948,8 +4938,9 @@ static int rtpcs_960x_sds_set_mode(struct rtpcs_serdes *sds, enum rtpcs_sds_mode
 				   enum rtpcs_sds_usxgmii_submode submode)
 {
 	int ret;
-	printk("%s:%d call\n", __func__, __LINE__);
 
+	printk("%s:%d SGMII!!!\n", __func__, __LINE__);
+//	dump_stack();
 	if (hw_mode != RTPCS_SDS_MODE_SGMII)
 		return rtpcs_sds_set_mac_mode(sds, hw_mode);
 
@@ -4970,7 +4961,6 @@ static int rtpcs_960x_sds_activate(struct rtpcs_serdes *sds)
 {
 	struct rtpcs_ctrl *ctrl = sds->ctrl;
 	int ret;
-	printk("%s:%d call\n", __func__, __LINE__);
 
 	/* Restore the SerDes clock */
 	ret = regmap_clear_bits(ctrl->map, RTPCS_960X_UTP_FIBER_AUTODET_REG(sds->id),
@@ -4980,6 +4970,7 @@ static int rtpcs_960x_sds_activate(struct rtpcs_serdes *sds)
 	mdelay(100);
 
 	/* SGMII is 1G, keep the 2500M line-rate override disabled */
+	// TODO maybe move to clock driver too
 	ret = regmap_clear_bits(ctrl->map, RTPCS_960X_LINE_RATE_2500M_0,
 				RTPCS_960X_EN_RATE_2500M);
 	if (ret)
@@ -4993,7 +4984,6 @@ static int rtpcs_960x_sds_activate(struct rtpcs_serdes *sds)
 static int rtpcs_960x_sds_set_autoneg(struct rtpcs_serdes *sds, unsigned int neg_mode,
 				       const unsigned long *advertising)
 {
-	printk("%s:%d call\n", __func__, __LINE__);
 	if (neg_mode != PHYLINK_PCS_NEG_OUTBAND && neg_mode != PHYLINK_PCS_NEG_NONE)
 		return -EOPNOTSUPP;
 
@@ -5002,20 +4992,36 @@ static int rtpcs_960x_sds_set_autoneg(struct rtpcs_serdes *sds, unsigned int neg
 
 static void rtpcs_960x_sds_restart_autoneg(struct rtpcs_serdes *sds)
 {
-	printk("%s:%d call\n", __func__, __LINE__);
 }
 
 static int rtpcs_960x_sds_set_power(struct rtpcs_serdes *sds, bool on)
 {
-	printk("%s:%d set power %d on sds %d\n", __func__, __LINE__, on, sds->id);
 	return 0;
 }
+
+static const struct rtpcs_960x_sds_ana cal_960x_sds1_revB_sgmii[] = {
+// TODO check if phy is really TX/RX PHYs
+	{ 0, 0x01, 0xac68 },
+	{ 0, 0x03, 0x276d },
+	{ 0, 0x04, 0x5000 },
+	{ 0, 0x05, 0x6313 },
+	{ 0, 0x06, 0x001c },
+	{ 0, 0x09, 0x521c },
+	{ 0, 0x0a, 0xb628 },
+	{ 0, 0x0d, 0xe714 },
+	{ 1, 0x00, 0x50a2 },
+	{ 1, 0x01, 0x886a },
+	{ 1, 0x02, 0x0053 },
+	{ 1, 0x03, 0x2b66 },
+	{ 1, 0x04, 0x450c },
+	{ 1, 0x09, 0xf0f2 },
+	{ 1, 0x0b, 0x80a1 },
+};
 
 static int rtpcs_960x_sds_probe(struct rtpcs_serdes *sds)
 {
 	struct rtpcs_ctrl *ctrl = sds->ctrl;
 	int ret;
-	printk("%s:%d call\n", __func__, __LINE__);
 
 	if (!sds->fwnode) {
 		printk("%s:%d silent no-node success for sds %d\n", __func__, __LINE__, sds->id);
@@ -5024,9 +5030,10 @@ static int rtpcs_960x_sds_probe(struct rtpcs_serdes *sds)
 
 	sds->ip_resets = of_reset_control_array_get(to_of_node(sds->fwnode),
 						    RESET_CONTROL_EXCLUSIVE);
-	if (IS_ERR_OR_NULL(sds->ip_resets)) {
+	if (IS_ERR(sds->ip_resets)) {
 		ret = dev_err_probe(ctrl->dev, PTR_ERR(sds->ip_resets),
-				    "IP enable resets not available for sds %d\n", sds->id);
+				    "Can't enable IP for sds %d\n", sds->id);
+		sds->ip_resets = NULL;
 		goto error;
 	}
 	ret = reset_control_deassert(sds->ip_resets);
@@ -5040,19 +5047,31 @@ static int rtpcs_960x_sds_probe(struct rtpcs_serdes *sds)
 	__set_bit(RTPCS_SDS_MODE_OFF, sds->supported_modes);
 	__set_bit(RTPCS_SDS_MODE_SGMII, sds->supported_modes);
 
-	/* CFG_SDS_MODE: one 5-bit field per SerDes in the SDS_CFG registers */
 	ret = rtpcs_sds_alloc_field(sds, &sds->swcore_regs.mac_mode,
 				    RTPCS_960X_SDS_CFG_REG(sds->id), 0, 4);
 	if (ret)
 		goto error;
 
-	/*
-	 * No RX calibration or link monitoring is supported on these SerDes,
-	 * so no work items are initialized here. The common cancel path in
-	 * rtpcs_sds_cancel_rx_work() checks work.func and stays inert.
-	 */
+	if (device_is_compatible(ctrl->dev, "realtek,rtl9607c-revB-pcs")) {
+		switch (sds->id) {
+		case 1:
+			sds->ana_cal = cal_960x_sds1_revB_sgmii;
+			sds->cal_len = ARRAY_SIZE(cal_960x_sds1_revB_sgmii);
+			break;
+		default:
+			dev_err(ctrl->dev, "No calibration for serdes %d\n", sds->id);
+			ret = -ENOTSUPP;
+			break;
+		}
+	} else {
+		dev_err(ctrl->dev, "Unsupported chip revision - no calibration\n");
+		ret = -ENOTSUPP;
+		goto error;
+	}
+
 	return 0;
 error:
+	reset_control_assert(sds->ip_resets);
 	reset_control_put(sds->ip_resets);
 	sds->ip_resets = NULL;
 	return ret;
