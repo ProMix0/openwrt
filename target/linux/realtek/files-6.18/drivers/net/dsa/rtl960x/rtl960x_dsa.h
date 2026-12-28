@@ -34,10 +34,13 @@
 #define RTL960X_BRIDGE_VID(num)	(RTL960X_NUM_VLANS - 1 - (num))
 #define RTL960X_BRIDGE_VID_MIN	RTL960X_BRIDGE_VID(RTL960X_NUM_BRIDGE_VIDS)
 
+struct rtl960x_leds;
+
 struct rtl960x_dsa {
 	struct dsa_switch *ds;
 	struct device *dev;
 	struct regmap *map;
+	struct rtl960x_leds *leds;
 	/*
 	 * l2_lock keeps a whole FDB dump walk atomic against the FDB add/del
 	 * work items, which run from DSA's deferred workqueue, and serialises

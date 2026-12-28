@@ -22,6 +22,7 @@
 
 #include "rtl960x_dsa.h"
 #include "rtl960x_l2.h"
+#include "rtl960x_leds.h"
 #include "rtl960x_vlan.h"
 
 /* Family-specific data and limits */
@@ -1354,15 +1355,25 @@ static int rtl960x_dsa_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, priv);
 
-	return dsa_register_switch(ds);
+	ret = rtl960x_leds_setup(priv);
+	if (ret)
+		return ret;
+
+	ret = dsa_register_switch(ds);
+	if (ret)
+		rtl960x_leds_remove(priv);
+
+	return ret;
 }
 
 static void rtl960x_dsa_remove(struct platform_device *pdev)
 {
 	struct rtl960x_dsa *priv = platform_get_drvdata(pdev);
 
-	if (priv)
+	if (priv) {
 		dsa_unregister_switch(priv->ds);
+		rtl960x_leds_remove(priv);
+	}
 }
 
 static void rtl960x_dsa_shutdown(struct platform_device *pdev)

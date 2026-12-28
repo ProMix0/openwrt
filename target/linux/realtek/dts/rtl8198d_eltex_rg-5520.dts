@@ -68,25 +68,11 @@
 			gpios = <&gpio1 25 GPIO_ACTIVE_HIGH>;
 		};
 
-		lan1 {
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_LAN;
-			function-enumerator = <1>;
-			gpios = <&gpio0 12 GPIO_ACTIVE_LOW>;
-		};
-
 		lan1-speed {
 			color = <LED_COLOR_ID_AMBER>;
 			function = LED_FUNCTION_SPEED_LAN;
 			function-enumerator = <1>;
 			gpios = <&gpio0 10 GPIO_ACTIVE_LOW>;
-		};
-
-		lan2 {
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_LAN;
-			function-enumerator = <2>;
-			gpios = <&gpio1 3 GPIO_ACTIVE_LOW>;
 		};
 
 		lan2-speed {
@@ -96,25 +82,11 @@
 			gpios = <&gpio0 1 GPIO_ACTIVE_LOW>;
 		};
 
-		lan3 {
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_LAN;
-			function-enumerator = <3>;
-			gpios = <&gpio0 9 GPIO_ACTIVE_LOW>;
-		};
-
 		lan3-speed {
 			color = <LED_COLOR_ID_AMBER>;
 			function = LED_FUNCTION_SPEED_LAN;
 			function-enumerator = <3>;
 			gpios = <&gpio0 0 GPIO_ACTIVE_LOW>;
-		};
-
-		lan4 {
-			color = <LED_COLOR_ID_GREEN>;
-			function = LED_FUNCTION_LAN;
-			function-enumerator = <4>;
-			gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
 		};
 
 		lan4-speed {
@@ -206,6 +178,46 @@
 		SWITCH_PORT(1, 3, internal)
 		SWITCH_PORT(2, 2, internal)
 		SWITCH_PORT(3, 1, internal)
+	};
+
+	/* Wired to the switch LED engine; function-enumerator selects the
+	 * lanN port and reg is the parallel LED pad index on the chip.
+	 */
+	led-controller {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		lan1: led@5 {
+			reg = <5>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <1>;
+			default-state = "off";
+		};
+
+		lan2: led@17 {
+			reg = <17>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <2>;
+			default-state = "off";
+		};
+
+		lan3: led@3 {
+			reg = <3>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <3>;
+			default-state = "off";
+		};
+
+		lan4: led@2 {
+			reg = <2>;
+			color = <LED_COLOR_ID_GREEN>;
+			function = LED_FUNCTION_LAN;
+			function-enumerator = <4>;
+			default-state = "off";
+		};
 	};
 };
 
