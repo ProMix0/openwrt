@@ -194,6 +194,7 @@ struct rtl960x_leds {
 /* Masked read-modify-write only: the blocks are shared with pads that
  * other software (boot loader) may still own.
  */
+// TODO drop this wrapper
 static int rtl960x_led_rmw(struct rtl960x_leds *leds, u32 reg, u32 mask, u32 val)
 {
 	return regmap_update_bits(leds->map, reg, mask, val);
@@ -405,9 +406,11 @@ static int rtl960x_led_hw_control_get(struct led_classdev *cdev,
 		return err;
 
 	/* A CPU-forced pad is not under hardware control */
+	// TODO check if returning EINVAL is correct for not offloaded LED
 	if (val & RTL9607C_CPU_FORCE_MOD)
 		return -EINVAL;
 
+	// TODO drop this check
 	if (FIELD_GET(RTL9607C_LED_CFG_MASK, val) !=
 	    RTL9607C_LED_TYPE_UTP(led->port))
 		return -EINVAL;
@@ -423,9 +426,11 @@ static int rtl960x_led_hw_control_get(struct led_classdev *cdev,
 	 * speed _ACT bits, HSG) may belong to other software, so the
 	 * pad is not reportable while any of them is set.
 	 */
+	// TODO remove this check
 	if (events & ~RTL9607C_OWNED_EVENTS)
 		return -EINVAL;
 
+	// TODO check any flag?.. Research what other drivers does
 	if ((events & RTL9607C_LINK_EVENTS) == RTL9607C_LINK_EVENTS) {
 		*flags |= BIT(TRIGGER_NETDEV_LINK);
 	} else {
@@ -466,6 +471,7 @@ static struct device *rtl960x_led_hw_control_get_device(struct led_classdev *cde
 /* Device tree parsing							*/
 /* ---------------------------------------------------------------------- */
 
+// TODO use physical switch ports instead of labels
 /*
  * Resolve lan<number> to the DSA port index it physically is. The board
  * DT labels the ethernet-ports children lanN in PCB order, which is
@@ -510,6 +516,7 @@ static int rtl960x_led_resolve_port(struct device *dev, u32 lan, u32 *port)
  */
 static u32 rtl960x_led_function_events(const char *function, u32 color)
 {
+// TODO leave it to userspace configuration
 	if (!strcmp(function, LED_FUNCTION_LAN))
 		return RTL9607C_UTP_SPD10 | RTL9607C_UTP_SPD100 |
 		       RTL9607C_UTP_SPD1000 | RTL9607C_UTP_TX_ACT |
@@ -582,6 +589,7 @@ static int rtl960x_led_add(struct rtl960x_leds *leds, struct device_node *np)
 		return -EINVAL;
 	}
 
+	// O(n^2)
 	err = rtl960x_led_resolve_port(dev, lan, &led_port);
 	if (err) {
 		dev_err(dev, "LED %pOFn: cannot resolve lan%u port\n", np, lan);
@@ -602,11 +610,13 @@ static int rtl960x_led_add(struct rtl960x_leds *leds, struct device_node *np)
 	led->leds = leds;
 	led->pin = pin;
 	led->port = led_port;
+	// TODO drop ifdef's
 #if IS_ENABLED(CONFIG_LEDS_TRIGGERS)
 	led->events = rtl960x_led_function_events(function, color);
 #endif
 
 	led->cdev.brightness_set = rtl960x_led_brightness_set;
+	// TODO max_brightness (and research configuration params)
 	led->cdev.blink_set = rtl960x_led_blink_set;
 #if IS_ENABLED(CONFIG_LEDS_TRIGGERS)
 	if (led->events) {
@@ -709,6 +719,8 @@ int rtl960x_leds_setup(struct rtl960x_dsa *priv)
 			goto out;
 		}
 	}
+
+	// TODO do strap pin invertion - no, don't do that because of USB and stuff
 
 out:
 	of_node_put(leds_np);

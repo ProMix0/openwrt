@@ -180,13 +180,13 @@
 		SWITCH_PORT(3, 1, internal)
 	};
 
-	/* Wired to the switch LED engine; function-enumerator selects the
-	 * lanN port and reg is the parallel LED pad index on the chip.
-	 */
+	// TODO move controller to rtl960x.dtsi
 	led-controller {
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		// TODO use pinctrl
+		// TODO move led nodes to ports (reference to motorcomm)
 		lan1: led@5 {
 			reg = <5>;
 			color = <LED_COLOR_ID_GREEN>;
